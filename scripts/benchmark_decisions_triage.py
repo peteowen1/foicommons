@@ -161,12 +161,11 @@ def main() -> None:
     )
     rng.shuffle(sample)
 
-    # Load cache (also seed from previous partial cache if present)
+    # Load clean sequential cache if present
     cache: dict[tuple[str, int], dict] = {}
-    for cp in (BASE / "decisions_benchmark_200.json", CACHE_PATH):
-        if cp.exists():
-            for r in json.loads(cp.read_text(encoding="utf-8")):
-                cache[norm_key(r["file"], r["page"])] = r
+    if CACHE_PATH.exists():
+        for r in json.loads(CACHE_PATH.read_text(encoding="utf-8")):
+            cache[norm_key(r["file"], r["page"])] = r
 
     todo = [s for s in sample if norm_key(s["file"], s["page"]) not in cache]
     print(f"Benchmark sample: {len(sample)} pages ({len(todo)} to call, {len(sample) - len(todo)} cached)")
