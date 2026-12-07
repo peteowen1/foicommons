@@ -84,8 +84,12 @@ def doc_ids():
     path = f"{ROOT}/catalogue/document_sources.csv"
     if not os.path.exists(path):
         return {}
+    repo_root = os.path.dirname(ROOT)
     with open(path, encoding="utf-8") as fh:
-        return {os.path.normcase(os.path.abspath(r["local_path"])): r["doc_id"] for r in csv.DictReader(fh)}
+        return {
+            os.path.normcase(os.path.abspath(os.path.join(repo_root, r["local_path"]))): r["doc_id"]
+            for r in csv.DictReader(fh)
+        }
 
 
 def main():

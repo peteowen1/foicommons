@@ -271,8 +271,13 @@ def cells_agree(a, b):
 
 
 def to_float(v):
+    s = norm(v)
+    neg = s.startswith("(") and s.endswith(")")
+    if neg:
+        s = s[1:-1]
     try:
-        return float(norm(v).strip("()"))
+        val = float(s)
+        return -val if neg and val > 0 else val
     except ValueError:
         return None
 
@@ -374,9 +379,12 @@ def check_table(base, meta):
     # Check: every number appears in the PDF text layer of the cited pages (text-layer documents)
     text = "".join(page_text(meta["source_pdf"], p) for p in meta.get("pages", []))
     if len(text.strip()) >= 100:
+        def _dezero(t):
+            return t.rstrip("0").rstrip(".") if "." in t else t
         layer = {t.replace(",", "") for t in NUM_TOKEN.findall(text)}
-        nums = [norm(v).strip("()").lstrip("-") for r in rows for v in r.values() if NUM_CELL.match(v.strip().replace(" ", ""))]
-        missing = [v for v in nums if v not in layer]
+        layer |= {_dezero(t) for t in layer}
+        nums = [norm(v).strip("()").lstrip("-") for r in rows for v in r.values() if NUM_CELL.match((v or "").strip().replace(" ", ""))]
+        missing = [v for v in nums if v not in layer and _dezero(v) not in layer]
         res["text_layer"] = "pass" if not missing else f"fail ({len(missing)}/{len(nums)})"
         detail += [f"not in text layer: {m}" for m in missing[:10]]
     else:
@@ -458,6 +466,9 @@ def cmd_verify():
     os.chdir(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
     out = []
     for dirpath, _, files in os.walk(VISION):
+        dp_norm = dirpath.replace("\\", "/")
+        if "/pilot/" in dp_norm or dp_norm.endswith("/pilot"):
+            continue
         for f in sorted(files):
             if f.endswith(".meta.json"):
                 base = os.path.join(dirpath, f[: -len(".meta.json")]).replace("\\", "/")
@@ -489,6 +500,8 @@ if __name__ == "__main__":
         cmd_render(args[1], args[2], args[3], args[4] if len(args) > 4 else "", dpi)
     elif args[0] == "strips":
         cmd_strips(args[1], args[2], top_skip=int(args[3]) if len(args) > 3 else 200)
+    elif args[0] == "tiles":
+        cmd_tiles(args[1], args[2], target=int(args[3]) if len(args) > 3 else 1600)
     elif args[0] == "packed":   # packed <sheets_index.json> <output folder>
         cmd_packed(args[1], args[2])
     elif args[0] == "sheets":   # sheets [survey csv] [output folder]

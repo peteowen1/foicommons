@@ -15,7 +15,7 @@ FC_DATA <- file.path(FC_ROOT, "data")
 
 log_msg <- function(...) cat(format(Sys.time(), "%H:%M:%S"), sprintf(...), "\n", sep = " ")
 
-host_of <- function(url) sub("^https?://([^/:]+).*$", "\\1", url)
+host_of <- function(url) tolower(sub("^https?://([^/:]+).*$", "\\1", url))
 path_of <- function(url) { p <- sub("^https?://[^/]+", "", url); if (!nzchar(p)) "/" else p }
 
 # ---- robots.txt ------------------------------------------------------------
@@ -150,6 +150,7 @@ archive_document <- function(source, item, mf, delay = NULL) {
   if (r$status == 0L) return(FALSE)   # blocked / robots: do not log as a failure row, caller stops
   item$fetched_at <- now; item$http_status <- r$status; item$note <- r$note
   if (r$status == 200 && file.exists(tmp)) {
+    if (file.exists(dest)) file.remove(dest)
     file.rename(tmp, dest); item$local_path <- rel; item$sha256 <- sha_file(dest); item$bytes <- file.size(dest)
   } else if (file.exists(tmp)) file.remove(tmp)
   append_manifest(source, item)

@@ -255,13 +255,23 @@ harvest_log <- function(log_slug, log_url, agency = "", mode = "full", max_docs 
     if (exists(url, envir = doc_done, inherits = FALSE)) {
       i <- get(url, envir = doc_done); return(list(status = mf$http_status[i], local_path = mf$local_path[i], sha256 = mf$sha256[i], bytes = mf$bytes[i], content_type = mf$content_type[i], note = "already downloaded", fetched_at = mf$fetched_at[i], skipped = TRUE))
     }
-    fn <- safe_name(substr(URLdecode(basename(url_path_noq(url))), 1, 110)); if (!nzchar(fn)) fn <- "download"
+    raw_bn <- basename(url_path_noq(url))
+    dec_bn <- tryCatch(URLdecode(raw_bn), error = function(e) raw_bn)
+    ext_m <- regexpr("\\.[A-Za-z0-9]{2,5}$", dec_bn)
+    if (ext_m > 1L) {
+      ext <- substr(dec_bn, ext_m, nchar(dec_bn))
+      stem <- substr(dec_bn, 1L, ext_m - 1L)
+      fn <- paste0(safe_name(substr(stem, 1L, max(1L, 110L - nchar(ext)))), safe_name(ext))
+    } else {
+      fn <- safe_name(substr(dec_bn, 1L, 110L))
+    }
+    if (!nzchar(fn)) fn <- "download"
     rel <- file.path("data", "raw", log_slug, paste0(substr(digest(url, algo = "md5"), 1, 8), "_", fn))
     dest <- file.path(FC_ROOT, rel); r <- hv_get(url, dest, kind = "doc")
     if (r$status == 0L) return(list(status = "", note = r$note, skipped = TRUE, nofetch = TRUE))
     out <- list(status = as.character(r$status), content_type = r$type %||% "", note = r$note %||% "", fetched_at = now_utc(), skipped = FALSE)
     if (r$status == 200 && file.exists(dest)) {
-      if (!grepl("\\.[A-Za-z0-9]{2,5}$", fn)) { e <- hv_ext_from_type(out$content_type); if (nzchar(e)) { nd <- paste0(dest, ".", e); file.rename(dest, nd); dest <- nd; rel <- paste0(rel, ".", e) } }
+      if (!grepl("\\.[A-Za-z0-9]{2,5}$", fn)) { e <- hv_ext_from_type(out$content_type); if (nzchar(e)) { nd <- paste0(dest, ".", e); if (file.exists(nd)) file.remove(nd); file.rename(dest, nd); dest <- nd; rel <- paste0(rel, ".", e) } }
       out$local_path <- rel; out$sha256 <- sha_file(dest); out$bytes <- as.character(file.size(dest)); assign(url, nrow(mf) + 1L, envir = doc_done)
       mf[nrow(mf) + 1, ] <<- NA_character_; mf$http_status[nrow(mf)] <<- "200"; mf$local_path[nrow(mf)] <<- rel; mf$doc_url[nrow(mf)] <<- url
       mf$sha256[nrow(mf)] <<- out$sha256; mf$bytes[nrow(mf)] <<- out$bytes; mf$content_type[nrow(mf)] <<- out$content_type; mf$fetched_at[nrow(mf)] <<- out$fetched_at

@@ -127,8 +127,18 @@ def period_in_name(name):
         return f"{m.group(1)}-{m.group(2)}", "financial_year", n.replace(m.group(0), " ")
     m = re.search(rf"\b({MONTHS})[a-z]*_?(\d\d|(?:19|20)\d\d)(?!\d)", n)
     if m:
-        y = m.group(2); y = y if len(y) == 4 else "20" + y
-        return f"{y}-{MONTH_NUM[m.group(1)[:3]]:02d}", "month", n.replace(m.group(0), " ")
+        raw_y = m.group(2)
+        if len(raw_y) == 4:
+            y = raw_y
+        else:
+            yi = int(raw_y)
+            # Avoid misparsing day-of-month headers like june_30 / mar_31 as years 2030/2031
+            if 30 <= yi <= 69:
+                y = ""
+            else:
+                y = f"{1900 + yi if yi >= 70 else 2000 + yi}"
+        if y:
+            return f"{y}-{MONTH_NUM[m.group(1)[:3]]:02d}", "month", n.replace(m.group(0), " ")
     m = re.search(r"(?:(?<![a-z0-9])|(?<=\by)|(?<=\bfy))(?<!system_)((?:19|20)\d\d)(?!\d)", n)   # 2010, y2010, fy2010
     if m and not re.search(r"system", n):
         return m.group(1), "year", n.replace(m.group(0), " ")
@@ -145,17 +155,18 @@ def period_in_title(title):
     title = re.sub(r"\b\d{1,2}[/.-]\d{1,2}[/.-](\d{4}|\d{2})\b", " ", title)
     if not re.search(FY, title) and len(dates) == 1:
         d, m, y = dates.pop()
-        if 1 <= m <= 12 and 1 <= d <= 31 and 1982 <= y <= 2030:
+        if 1982 <= y <= 2030 and real_date(y, m, d):
             return f"{y}-{m:02d}-{d:02d}", "date"
     t = title.lower()
     m = re.search(rf"\b({MONTHS})[a-z]*\.?\s+((?:19|20)\d\d)\b", t)
-    fys = {fy(x) for x in re.findall(FY, title)}
+    raw_fys = re.findall(FY, title)
+    fys = {fy(x) for x in raw_fys if fy(x)}
     if len(fys) == 1:   # the same year printed twice ("2020-21 ... Annual Report 2020-21") is still one period
         return fys.pop(), "financial_year"
     if m and len(re.findall(rf"\b({MONTHS})[a-z]*\.?\s+(?:19|20)\d\d", t)) == 1:
         return f"{m.group(2)}-{MONTH_NUM[m.group(1)[:3]]:02d}", "month"
     ys = re.findall(r"\b((?:19|20)\d\d)\b", t)
-    if len(set(ys)) == 1 and not fys:
+    if len(set(ys)) == 1 and not raw_fys:
         return ys[0], "year"
     return "", ""   # none, or several (a range is the table's span, not one fact's period)
 
@@ -191,8 +202,13 @@ def parse_value(raw):
     v = r.replace(",", "").replace("$", "").replace("%", "").replace(" ", "").rstrip("^")
     v = re.sub(r"^\+(?=[\d.])", "", v)
     neg = v.startswith("(") and v.endswith(")")
-    v = v.strip("()")
-    if re.fullmatch(r"-?\d+(\.\d+)?", v):
+    if neg:
+        v = v[1:-1]
+    if re.fullmatch(r"-?(?:\d+(?:\.\d+)?|\.\d+)", v):
+        if v.startswith("."):
+            v = "0" + v
+        elif v.startswith("-."):
+            v = "-0" + v[1:]
         return ("-" + v if neg and not v.startswith("-") else v), ""
     return "", "text"
 
@@ -281,6 +297,8 @@ def emit(tid, t, cs, rows):
                 elif re.search(r"\bas at 30 june|\bat 30 june", ctx):
                     p, pt = f"{p}-06-30", "date"
             stat, unit, derived = stat_of(c["column"])
+            if not unit and val and "%" in raw:
+                unit = "%"
             if p:
                 period, ptype, pfrom = p, pt, "column name"
             elif row_period:
@@ -392,7 +410,10 @@ def pdfplumber_facts():
         for f in facts:
             # emit counts the first data row as line 2; map back to the CSV's own record number, which differs when
             # empty rows were dropped above it (6% of text-layer facts pointed at the wrong row; Haiku check, 9 Oct 2026)
-            f["csv_line"] = rec_no[h + int(f["csv_line"]) - 2]
+            new_line = rec_no[h + int(f["csv_line"]) - 2]
+            f["csv_line"] = new_line
+            col_pos = f["fact_id"].rsplit(":", 1)[1]
+            f["fact_id"] = f"{t['table_id']}:{new_line}:{col_pos}"
         out += facts
         kept += 1
     print(f"  pdfplumber: {kept} tables kept of {len(cat)} ({no_header} with no header row), {len(out)} facts")
@@ -481,10 +502,12 @@ def main():
             replaced.add(src)
             for col in spec["values"]:
                 val, flag = parse_value(r[col])
+                p_raw = (r[spec["period"]] or "").strip()
+                p_type = "date" if re.fullmatch(r"\d{4}-\d{2}-\d{2}", p_raw) else "month"
                 out.append({"fact_id": f"clean:{os.path.basename(clean)}:{i}:{col}", "table_id": src, "csv_line": i,
                     "column": col, "measure": spec["measure"], "stat": "value", "derived": "yes" if col in spec.get("derived", ()) else "",
                     "is_total": "yes" if "total" in (r["category"] + col).lower() else "",
-                    "period": r[spec["period"]][:7], "period_type": "month", "period_from": "clean table",
+                    "period": p_raw if p_type == "date" else p_raw[:7], "period_type": p_type, "period_from": "clean table",
                     "geography": "", "geography_type": "", "category": col, "category_type": "payment_type",
                     "other_dims": "; ".join(f"{k}={r[k]}" for k in spec["dims"] if r[k]),
                     "value": val, "value_raw": r[col], "flag": flag, "unit": spec["unit"], "kind": "reported",
