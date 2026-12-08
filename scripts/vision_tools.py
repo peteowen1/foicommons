@@ -378,15 +378,17 @@ def check_table(base, meta):
 
     # Check: every number appears in the PDF text layer of the cited pages (text-layer documents)
     text = "".join(page_text(meta["source_pdf"], p) for p in meta.get("pages", []))
+    tl_missing, tl_total = [], 0
     if len(text.strip()) >= 100:
         def _dezero(t):
             return t.rstrip("0").rstrip(".") if "." in t else t
         layer = {t.replace(",", "") for t in NUM_TOKEN.findall(text)}
         layer |= {_dezero(t) for t in layer}
         nums = [norm(v).strip("()").lstrip("-") for r in rows for v in r.values() if NUM_CELL.match((v or "").strip().replace(" ", ""))]
-        missing = [v for v in nums if v not in layer and _dezero(v) not in layer]
-        res["text_layer"] = "pass" if not missing else f"fail ({len(missing)}/{len(nums)})"
-        detail += [f"not in text layer: {m}" for m in missing[:10]]
+        tl_total = len(nums)
+        tl_missing = [v for v in nums if v not in layer and _dezero(v) not in layer]
+        res["text_layer"] = "pass" if not tl_missing else f"fail ({len(tl_missing)}/{tl_total})"
+        detail += [f"not in text layer: {m}" for m in tl_missing[:10]]
     else:
         res["text_layer"] = "n/a (scanned)"
 
@@ -411,6 +413,12 @@ def check_table(base, meta):
         else:
             res["ocr"] = "pass"
         detail += [f"not in OCR: line {ln} {col} = {v}" for ln, col, v in left[:10]]
+        # Scanned PDFs often carry a watermark/header text layer or broken ToUnicode CMap (>50% of
+        # OCR-verified numbers absent from pdftotext). When independent OCR passes, do not let a
+        # broken/header-only text layer veto the table.
+        if res["ocr"].startswith("pass") and res["text_layer"].startswith("fail") and tl_total > 0 and (len(tl_missing) / tl_total) > 0.50:
+            res["text_layer"] = "n/a (ocr verified; incomplete/garbled text layer)"
+            detail = [d for d in detail if not d.startswith("not in text layer:")]
 
     # Check: declared row sums
     rs_fail, rs_done = [], 0

@@ -118,3 +118,29 @@ def test_serialize_and_verify_roundtrip_with_vision_tools(tmp_path: Path) -> Non
     assert res["row_sums"] == "pass", res
     assert res["col_totals"] == "pass", res
     assert res["status"] == "pass", res
+
+
+def test_watermark_text_layer_does_not_veto_ocr_pass(tmp_path: Path, monkeypatch) -> None:
+    vision_dir = tmp_path / "vision"
+    ocr_path = vision_dir / "ocr" / "asic" / "FOI-2" / "p0002.json"
+    ocr_path.parent.mkdir(parents=True, exist_ok=True)
+    ocr_path.write_text(json.dumps([([[0, 0], [10, 0], [10, 10], [0, 10]], "2023 125 275 400", 0.99)]), encoding="utf-8")
+
+    tbl = tv.ExtractedTable(
+        title="Sample",
+        units="counts",
+        columns=["year", "a", "b", "total"],
+        rows=[["2023", "125", "275", "400"]],
+        row_sums=[tv.RowSumRule(parts=["a", "b"], total="total", tol=0.0)],
+    )
+    item = {"source": "asic", "reference": "FOI-2", "title": "T", "page": 2, "rel_path": "data/raw/asic/f.pdf", "file": "f.pdf"}
+    csv_path, meta_path = tv.serialize_table_artifacts(tbl, item, vision_dir, "FOI-2", 1, "gemini-4-hydrogen", [ocr_path.as_posix()])
+    meta = json.loads(meta_path.read_text(encoding="utf-8"))
+
+    # Simulate a scanned PDF with a >100-char FOI release watermark and no table numbers
+    monkeypatch.setattr(vt, "page_text", lambda _pdf, _p: "Released under the Freedom of Information Act 1982 (Cth) " * 3)
+    res = vt.check_table(csv_path.as_posix()[:-4], meta)
+    assert res["ocr"] == "pass", res
+    assert res["row_sums"] == "pass", res
+    assert res["text_layer"].startswith("n/a"), res
+    assert res["status"] == "pass", res
