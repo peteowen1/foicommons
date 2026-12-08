@@ -621,53 +621,71 @@ def main(argv: list[str] | None = None) -> int:
                     else:
                         work_q.put((item, raw, sha))
         else:
-            # Bounded submission window so RAM stays low across 7,000+ PDFs
-            max_inflight = args.render_workers * 3
-            with concurrent.futures.ProcessPoolExecutor(max_workers=args.render_workers) as pool:
-                it = iter(render_tasks)
-                inflight: set[concurrent.futures.Future] = set()
-                for _ in range(max_inflight):
-                    nxt = next(it, None)
-                    if nxt is None:
-                        break
-                    inflight.add(pool.submit(render_doc_pages_worker, nxt))
+            # Resilient multiprocess render loop: if a corrupt PDF causes a native PDFium
+            # segfault (BrokenProcessPool), quarantine the in-flight chunks into errors.jsonl,
+            # spin up a fresh ProcessPoolExecutor, and keep going without losing progress.
+            max_inflight = args.render_workers * 2
+            task_idx = 0
+            quarantined_files: set[str] = set()
+            while task_idx < len(render_tasks) and not stop_event.is_set():
+                inflight: dict[concurrent.futures.Future, tuple[dict, list[int], int, int, int, bool]] = {}
+                try:
+                    with concurrent.futures.ProcessPoolExecutor(max_workers=args.render_workers) as pool:
+                        while len(inflight) < max_inflight and task_idx < len(render_tasks):
+                            rt = render_tasks[task_idx]
+                            task_idx += 1
+                            if norm_path(rt[0]["file"]) in quarantined_files:
+                                continue
+                            inflight[pool.submit(render_doc_pages_worker, rt)] = rt
 
-                while inflight:
-                    done_futs, inflight = concurrent.futures.wait(
-                        inflight, return_when=concurrent.futures.FIRST_COMPLETED
+                        while inflight:
+                            done_futs, _ = concurrent.futures.wait(
+                                list(inflight.keys()), return_when=concurrent.futures.FIRST_COMPLETED
+                            )
+                            for fut in done_futs:
+                                rt = inflight.pop(fut)
+                                if not stop_event.is_set():
+                                    rendered, rerrs = fut.result()
+                                    for fp, pg, emsg in rerrs:
+                                        record_error("render", fp, pg, emsg)
+                                    for item, raw, sha, blank in rendered:
+                                        if stop_event.is_set():
+                                            break
+                                        if blank and not args.no_skip_blank:
+                                            record_success(make_blank_record(item, sha), blank=True)
+                                        else:
+                                            if not args.no_dedup:
+                                                with lock:
+                                                    hit = by_sha.get(sha)
+                                                if hit is not None:
+                                                    record_success(make_dedup_record(item, hit, sha), dedup=True)
+                                                    continue
+                                            work_q.put((item, raw, sha))
+                                while not stop_event.is_set() and len(inflight) < max_inflight and task_idx < len(render_tasks):
+                                    nxt = render_tasks[task_idx]
+                                    task_idx += 1
+                                    if norm_path(nxt[0]["file"]) in quarantined_files:
+                                        continue
+                                    inflight[pool.submit(render_doc_pages_worker, nxt)] = nxt
+                except concurrent.futures.process.BrokenProcessPool as exc:
+                    # Quarantine any PDFs that were in-flight when PDFium crashed, then restart pool
+                    bad_docs = {rt[0]["file"] for rt in inflight.values()}
+                    for fp in sorted(bad_docs):
+                        quarantined_files.add(norm_path(fp))
+                        record_error("pdfium_crash_quarantine", fp, 0, repr(exc))
+                    print(
+                        f"[warn] PDFium worker crash recovered; quarantined {len(bad_docs)} in-flight PDF(s) and restarting pool...",
+                        flush=True,
                     )
-                    for fut in done_futs:
-                        if not stop_event.is_set():
-                            try:
-                                rendered, rerrs = fut.result()
-                            except Exception as exc:
-                                record_error("render_pool", "", 0, repr(exc))
-                                rendered, rerrs = [], []
-                            for fp, pg, emsg in rerrs:
-                                record_error("render", fp, pg, emsg)
-                            for item, raw, sha, blank in rendered:
-                                if stop_event.is_set():
-                                    break
-                                if blank and not args.no_skip_blank:
-                                    record_success(make_blank_record(item, sha), blank=True)
-                                else:
-                                    if not args.no_dedup:
-                                        with lock:
-                                            hit = by_sha.get(sha)
-                                        if hit is not None:
-                                            record_success(make_dedup_record(item, hit, sha), dedup=True)
-                                            continue
-                                    work_q.put((item, raw, sha))
-                        if not stop_event.is_set():
-                            nxt = next(it, None)
-                            if nxt is not None:
-                                inflight.add(pool.submit(render_doc_pages_worker, nxt))
-
-        for _ in range(args.workers):
-            work_q.put(sentinel)
-        for t in threads:
-            t.join()
     finally:
+        stop_event.set()
+        for _ in range(args.workers):
+            try:
+                work_q.put_nowait(sentinel)
+            except queue.Full:
+                pass
+        for t in threads:
+            t.join(timeout=15)
         ckfh.close()
         erfh.close()
 
