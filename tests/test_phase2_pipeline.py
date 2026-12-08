@@ -152,3 +152,22 @@ def test_public_explorer_html_and_manifest_exist() -> None:
     assert "Australian FOI Data Commons" in html
     assert "explorer_index.json" in html
     assert "<dialog" in html
+
+
+def test_cost_optimizations_flex_thinking_and_ocr_prefilter() -> None:
+    # Flex is exactly 50% of standard tier
+    std = tv.estimate_cost_usd("gemini-3.5-flash-lite", 1_000_000, 1_000_000, "standard")
+    flx = tv.estimate_cost_usd("gemini-3.5-flash-lite", 1_000_000, 1_000_000, "flex")
+    assert abs(std - 2.80) < 1e-6
+    assert abs(flx - 1.40) < 1e-6
+
+    # Minimal thinking supported on 3.5/3.6 flash, mapped to low on Gemini 4
+    assert tv.resolve_thinking_level("gemini-3.5-flash-lite", "minimal") == "minimal"
+    assert tv.resolve_thinking_level("gemini-3.6-flash", "minimal") == "minimal"
+    assert tv.resolve_thinking_level("gemini-4-hydrogen", "minimal") == "low"
+
+    # OCR numeric token counter skips non-numeric prose
+    prose_ocr = [([[0, 0], [10, 0], [10, 10], [0, 10]], "Released under FOI Act 1982 page 1", 0.99)]
+    table_ocr = [([[0, 0], [10, 0], [10, 10], [0, 10]], "2024 1,234 567 1,801 45.2% 99 100", 0.99)]
+    assert tv.count_ocr_numeric_tokens(prose_ocr) == 2
+    assert tv.count_ocr_numeric_tokens(table_ocr) >= 7

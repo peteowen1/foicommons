@@ -52,12 +52,22 @@ DATA = ROOT / "data"
 DEFAULT_QUEUE = DATA / "extract" / "vision" / "decisions_triage" / "to_transcribe_dedup.json"
 DEFAULT_OUT_DIR = DATA / "extract" / "vision"
 
-# Approximate USD per 1M tokens (Standard tier) for budget-cap accounting
+# Official USD per 1M tokens (Standard tier) from Gemini Developer API Pricing (Dec 2026).
+# Flex / Batch inference is 50% of Standard.
 MODEL_PRICING_PER_M: dict[str, tuple[float, float]] = {
     "gemini-4-hydrogen": (1.50, 7.50),
     "gemini-4-argon": (1.50, 7.50),
     "gemini-4-neon": (2.50, 15.00),
-    "gemini-3.5-flash-lite": (0.25, 1.50),
+    "gemini-3.8-flash": (0.75, 3.75),
+    "gemini-3.6-flash": (0.75, 3.75),        # promo through 2026-12-31 ($0.375/$1.875 on flex)
+    "gemini-3.5-flash-lite": (0.30, 2.50),   # $0.15/$1.25 on flex
+}
+
+MINIMAL_THINKING_SUPPORTED = {
+    "gemini-3.6-flash",
+    "gemini-3.5-flash-lite",
+    "gemini-3.1-flash-lite",
+    "gemini-3-flash-preview",
 }
 
 SYSTEM_PROMPT = """You are an exact statistical table transcriber for Australian Freedom of Information (FOI) releases.
@@ -120,9 +130,26 @@ def slug(s: str, n: int = 60) -> str:
     return re.sub(r"[^A-Za-z0-9._-]+", "_", s or "").strip("_")[:n] or "x"
 
 
-def estimate_cost_usd(model: str, in_tokens: int, out_tokens: int) -> float:
+def estimate_cost_usd(model: str, in_tokens: int, out_tokens: int, service_tier: str = "standard") -> float:
     in_p, out_p = MODEL_PRICING_PER_M.get(model, (1.50, 7.50))
-    return (in_tokens / 1_000_000.0) * in_p + (out_tokens / 1_000_000.0) * out_p
+    mult = 0.5 if service_tier == "flex" else 1.0
+    return mult * ((in_tokens / 1_000_000.0) * in_p + (out_tokens / 1_000_000.0) * out_p)
+
+
+def resolve_thinking_level(model: str, requested: str) -> str:
+    """Map 'minimal' -> 'low' on Gemini 4 / 3.8 models that do not support 'minimal'."""
+    if requested == "minimal" and model not in MINIMAL_THINKING_SUPPORTED:
+        return "low"
+    return requested
+
+
+def count_ocr_numeric_tokens(ocr_res: list[Any]) -> int:
+    """Count distinct numeric tokens (digits/counts/money/%) found by local RapidOCR."""
+    n = 0
+    for item in ocr_res or []:
+        txt = str(item[1]) if len(item) > 1 else ""
+        n += len(re.findall(r"\d+(?:[.,]\d+)?", txt))
+    return n
 
 
 def doc_folder_key(item: dict[str, Any], multi_ref_counts: Counter[tuple[str, str]]) -> str:
@@ -292,10 +319,10 @@ def render_page_and_ocr(
     ocr_dpi: int,
     ocr_json_path: Path | None,
     run_ocr: bool,
-) -> tuple[bytes, bool]:
+) -> tuple[bytes, bool, int]:
     """Render page via PDFium, optionally run RapidOCR (writing JSON), auto-rotate if sideways.
 
-    Returns (jpeg_bytes_for_gemini, rotated_90).
+    Returns (jpeg_bytes_for_gemini, rotated_90, ocr_numeric_tokens).
     """
     import pypdfium2 as pdfium
     from PIL import Image
@@ -315,6 +342,7 @@ def render_page_and_ocr(
             doc.close()
 
     rotated = False
+    ocr_res: list[Any] = []
     if run_ocr and ocr_json_path is not None:
         if im_ocr is not None:
             ocr = _get_ocr()
@@ -326,22 +354,25 @@ def render_page_and_ocr(
                 res2, _ = ocr(im_rot)
                 if res2 and len(res2) >= len(res):
                     res = res2
+            ocr_res = res
             ocr_json_path.parent.mkdir(parents=True, exist_ok=True)
             ocr_json_path.write_text(json.dumps(res), encoding="utf-8")
         elif ocr_json_path.exists():
             try:
-                res = json.loads(ocr_json_path.read_text(encoding="utf-8"))
-                rotated = _is_sideways(res)
+                ocr_res = json.loads(ocr_json_path.read_text(encoding="utf-8"))
+                rotated = _is_sideways(ocr_res)
             except Exception:
+                ocr_res = []
                 rotated = False
 
+    ocr_nums = count_ocr_numeric_tokens(ocr_res) if run_ocr else -1
     if rotated:
         im_vis = im_vis.rotate(-90, expand=True)
-    if max(im_vis.size) > 2600:
-        im_vis.thumbnail((2600, 2600), Image.Resampling.LANCZOS)
+    if max(im_vis.size) > 2200:
+        im_vis.thumbnail((2200, 2200), Image.Resampling.LANCZOS)
     buf = io.BytesIO()
-    im_vis.save(buf, format="JPEG", quality=92)
-    return buf.getvalue(), rotated
+    im_vis.save(buf, format="JPEG", quality=85, optimize=True)
+    return buf.getvalue(), rotated, ocr_nums
 
 
 def call_gemini_extract(
@@ -350,10 +381,12 @@ def call_gemini_extract(
     model: str,
     resolution: str,
     api_key: str | None = None,
-    max_retries: int = 4,
+    max_retries: int = 5,
     extra_hint: str = "",
+    service_tier: str = "flex",
+    thinking_level: str = "minimal",
 ) -> tuple[PageExtraction, int, int]:
-    """Call Gemini Interactions API with inline JPEG and strict Pydantic JSON schema."""
+    """Call Gemini Interactions API with inline JPEG, Flex tier, thinking_level, and Pydantic schema."""
     client = _get_client(api_key)
     b64 = base64.b64encode(jpeg_bytes).decode("ascii")
     context = (
@@ -366,13 +399,14 @@ def call_gemini_extract(
     if extra_hint:
         context += f"\n\nVERIFICATION RE-CHECK NOTE:\n{extra_hint}"
     schema = PageExtraction.model_json_schema()
+    eff_thinking = resolve_thinking_level(model, thinking_level)
 
     last_err: Exception | None = None
     for attempt in range(max_retries):
         try:
-            interaction = client.interactions.create(
-                model=model,
-                input=[
+            kwargs: dict[str, Any] = {
+                "model": model,
+                "input": [
                     {"type": "text", "text": context},
                     {
                         "type": "image",
@@ -381,13 +415,19 @@ def call_gemini_extract(
                         "resolution": resolution,
                     },
                 ],
-                response_format={
+                "response_format": {
                     "type": "text",
                     "mime_type": "application/json",
                     "schema": schema,
                 },
-                store=False,
-            )
+                "generation_config": {
+                    "thinking_level": eff_thinking,
+                },
+                "store": False,
+            }
+            if service_tier and service_tier != "standard":
+                kwargs["service_tier"] = service_tier
+            interaction = client.interactions.create(**kwargs)
             raw_text = interaction.output_text or ""
             parsed = PageExtraction.model_validate_json(raw_text)
             usage = getattr(interaction, "usage", None)
@@ -401,16 +441,17 @@ def call_gemini_extract(
             if "402" in msg or "payment_required" in msg or "prepayment credits are depleted" in msg:
                 raise RuntimeError(f"BILLING_402: {exc}") from exc
             if attempt + 1 < max_retries:
-                time.sleep(min(2.0 * (2**attempt), 20.0))
+                time.sleep(min(2.0 * (2**attempt), 30.0))
     raise RuntimeError(f"Gemini extraction failed after {max_retries} attempts: {last_err}") from last_err
 
 
-def load_checkpoint(ckpt_path: Path) -> tuple[dict[str, dict[str, Any]], int, int]:
+def load_checkpoint(ckpt_path: Path) -> tuple[dict[str, dict[str, Any]], int, int, float]:
     done: dict[str, dict[str, Any]] = {}
     tot_in = 0
     tot_out = 0
+    tot_cost = 0.0
     if not ckpt_path.exists():
-        return done, tot_in, tot_out
+        return done, tot_in, tot_out, tot_cost
     with ckpt_path.open("r", encoding="utf-8", errors="replace") as fh:
         for line in fh:
             line = line.strip()
@@ -423,9 +464,20 @@ def load_checkpoint(ckpt_path: Path) -> tuple[dict[str, dict[str, Any]], int, in
             k = r.get("dedup_key")
             if k:
                 done[k] = r
-                tot_in += int(r.get("input_tokens") or 0)
-                tot_out += int(r.get("output_tokens") or 0)
-    return done, tot_in, tot_out
+                ri = int(r.get("input_tokens") or 0)
+                ro = int(r.get("output_tokens") or 0)
+                tot_in += ri
+                tot_out += ro
+                if r.get("cost_usd") is not None:
+                    tot_cost += float(r["cost_usd"])
+                else:
+                    tot_cost += estimate_cost_usd(
+                        str(r.get("model") or "gemini-4-hydrogen"),
+                        ri,
+                        ro,
+                        str(r.get("service_tier") or "standard"),
+                    )
+    return done, tot_in, tot_out, tot_cost
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -437,14 +489,19 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--min-p-stats", type=float, default=0.50, help="Minimum p_stats threshold (default 0.50)")
     ap.add_argument("--sort-by-p-stats", action="store_true", help="Process highest-confidence p_stats pages first")
     ap.add_argument("--limit", type=int, default=0, help="Max NEW pages to process in this run (0 = unlimited)")
-    ap.add_argument("--workers", type=int, default=6, help="Concurrent API workers (default 6)")
-    ap.add_argument("--model", default="gemini-4-hydrogen", help="Gemini model ID (default gemini-4-hydrogen)")
+    ap.add_argument("--workers", type=int, default=8, help="Concurrent API workers (default 8)")
+    ap.add_argument("--model", default="gemini-3.5-flash-lite", help="Pass-1 Gemini model ID (default gemini-3.5-flash-lite)")
+    ap.add_argument("--repair-model", default="gemini-3.6-flash", help="Escalation model when OCR/sum check fails (default gemini-3.6-flash)")
+    ap.add_argument("--service-tier", default="flex", choices=["flex", "standard"], help="Gemini inference tier (default flex = 50%% off)")
+    ap.add_argument("--thinking-level", default="minimal", choices=["minimal", "low", "medium", "high"], help="Pass-1 thinking level (default minimal)")
+    ap.add_argument("--repair-thinking-level", default="low", choices=["minimal", "low", "medium", "high"], help="Repair thinking level (default low)")
     ap.add_argument("--resolution", default="high", choices=["low", "medium", "high", "ultra_high"])
-    ap.add_argument("--vision-dpi", type=int, default=220, help="Render DPI for Gemini image (default 220)")
+    ap.add_argument("--vision-dpi", type=int, default=200, help="Render DPI for Gemini image (default 200)")
     ap.add_argument("--ocr-dpi", type=int, default=288, help="Render DPI for local RapidOCR (default 288)")
-    ap.add_argument("--no-repair", action="store_true", help="Disable automatic ultra_high re-read on OCR/sum failure")
+    ap.add_argument("--min-ocr-numbers", type=int, default=6, help="Free local OCR pre-filter: skip API call if fewer numeric tokens (default 6; 0 disables)")
+    ap.add_argument("--no-repair", action="store_true", help="Disable automatic ultra_high escalation re-read on OCR/sum failure")
     ap.add_argument("--skip-ocr", action="store_true", help="Skip local RapidOCR generation")
-    ap.add_argument("--max-cost-usd", type=float, default=15.0, help="Hard USD spend cap (default 15.0)")
+    ap.add_argument("--max-cost-usd", type=float, default=15.0, help="Hard USD spend cap for NEW calls in this run (default 15.0)")
     ap.add_argument("--dry-run", action="store_true", help="Report eligible queue size & estimated cost without API calls")
     ap.add_argument("--verify", action="store_true", help="Run vision_tools.check_table() on every emitted table")
     args = ap.parse_args(argv)
@@ -464,7 +521,7 @@ def main(argv: list[str] | None = None) -> int:
             pdf_by_ref.setdefault((r.get("source", ""), ref), set()).add(r.get("rel_path") or r.get("file") or "")
     multi_ref_counts = Counter({k: len(v) for k, v in pdf_by_ref.items()})
 
-    done, tot_in, tot_out = load_checkpoint(ckpt_path)
+    done, tot_in, tot_out, prev_cost = load_checkpoint(ckpt_path)
     eligible = [
         r for r in queue
         if float(r.get("p_stats") or 0.0) >= args.min_p_stats
@@ -481,11 +538,14 @@ def main(argv: list[str] | None = None) -> int:
     if args.limit > 0:
         eligible = eligible[: args.limit]
 
-    spent = estimate_cost_usd(args.model, tot_in, tot_out)
-    est_add = len(eligible) * estimate_cost_usd(args.model, 2000, 700)
+    est_per_pg = estimate_cost_usd(args.model, 2400, 650, args.service_tier)
+    if not args.no_repair:
+        est_per_pg += 0.18 * estimate_cost_usd(args.repair_model, 3200, 900, args.service_tier)
+    est_add = len(eligible) * est_per_pg
     print(
         f"QUEUE | eligible={len(eligible)} (already_done={len(done)}, min_p_stats={args.min_p_stats}) "
-        f"| model={args.model} | spent=${spent:.4f} | est_batch=${est_add:.2f} | cap=${args.max_cost_usd:.2f}"
+        f"| pass1={args.model} ({args.service_tier}/{args.thinking_level}) -> repair={args.repair_model} "
+        f"| prior_cost=${prev_cost:.4f} | est_batch=${est_add:.2f} (~${est_per_pg:.4f}/pg) | run_cap=${args.max_cost_usd:.2f}"
     )
     if args.dry_run or not eligible:
         return 0
@@ -498,6 +558,7 @@ def main(argv: list[str] | None = None) -> int:
     write_lock = threading.Lock()
     stop_event = threading.Event()
     stats = Counter()
+    run_cost = 0.0
     emitted_tables: list[tuple[Path, Path]] = []
 
     sys.path.insert(0, str(ROOT / "scripts"))
@@ -524,7 +585,7 @@ def main(argv: list[str] | None = None) -> int:
         src_slug = slug(item.get("source") or "unknown", 80)
         pg = int(item["page"])
         ocr_path = out_dir / "ocr" / src_slug / fkey / f"p{pg:04d}.json"
-        jpeg_bytes, rotated = render_page_and_ocr(
+        jpeg_bytes, rotated, ocr_nums = render_page_and_ocr(
             pdf_path=item["file"],
             page=pg,
             vision_dpi=args.vision_dpi,
@@ -532,16 +593,42 @@ def main(argv: list[str] | None = None) -> int:
             ocr_json_path=ocr_path,
             run_ocr=not args.skip_ocr,
         )
+        # Zero-API-cost pre-filter: skip pages where local RapidOCR sees virtually no numbers
+        if (not args.skip_ocr) and args.min_ocr_numbers > 0 and 0 <= ocr_nums < args.min_ocr_numbers:
+            return {
+                "dedup_key": item["dedup_key"],
+                "page_sha256": item.get("page_sha256"),
+                "doc_id": item.get("doc_id"),
+                "file": item["rel_path"],
+                "source": item.get("source"),
+                "page": pg,
+                "model": args.model,
+                "service_tier": args.service_tier,
+                "rotated": rotated,
+                "repaired": False,
+                "page_status": "no_tables",
+                "skip_reason": f"ocr_prefilter_few_numbers ({ocr_nums} < {args.min_ocr_numbers})",
+                "n_tables": 0,
+                "tables": [],
+                "input_tokens": 0,
+                "output_tokens": 0,
+                "cost_usd": 0.0,
+                "at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            }
+
         parsed, in_tok, out_tok = call_gemini_extract(
             jpeg_bytes=jpeg_bytes,
             item=item,
             model=args.model,
             resolution=args.resolution,
             api_key=api_key,
+            service_tier=args.service_tier,
+            thinking_level=args.thinking_level,
         )
+        call_cost = estimate_cost_usd(args.model, in_tok, out_tok, args.service_tier)
         ocr_rel = [ocr_path.as_posix()] if (not args.skip_ocr and ocr_path.exists()) else []
 
-        def _emit(p_obj: PageExtraction) -> list[tuple[Path, Path]]:
+        def _emit(p_obj: PageExtraction, used_model: str) -> list[tuple[Path, Path]]:
             pairs: list[tuple[Path, Path]] = []
             if p_obj.page_status == "tables":
                 t_idx = 0
@@ -556,14 +643,15 @@ def main(argv: list[str] | None = None) -> int:
                             out_dir=out_dir,
                             folder_key=fkey,
                             table_idx=t_idx,
-                            model=args.model,
+                            model=used_model,
                             ocr_rel_paths=ocr_rel,
                         )
                     )
             return pairs
 
-        pairs = _emit(parsed)
+        pairs = _emit(parsed, args.model)
         repaired = False
+        used_model = args.model
         if pairs and not args.no_repair:
             issues = _check_written(pairs)
             if issues:
@@ -576,19 +664,23 @@ def main(argv: list[str] | None = None) -> int:
                 parsed2, in2, out2 = call_gemini_extract(
                     jpeg_bytes=jpeg_bytes,
                     item=item,
-                    model=args.model,
+                    model=args.repair_model,
                     resolution="ultra_high",
                     api_key=api_key,
                     extra_hint=hint,
+                    service_tier=args.service_tier,
+                    thinking_level=args.repair_thinking_level,
                 )
                 in_tok += in2
                 out_tok += out2
+                call_cost += estimate_cost_usd(args.repair_model, in2, out2, args.service_tier)
                 if parsed2.page_status == "tables" and parsed2.tables:
                     for old_cp, old_mp in pairs:
                         old_cp.unlink(missing_ok=True)
                         old_mp.unlink(missing_ok=True)
                     parsed = parsed2
-                    pairs = _emit(parsed)
+                    used_model = args.repair_model
+                    pairs = _emit(parsed, used_model)
                     repaired = True
 
         written = [cp.as_posix() for cp, _ in pairs]
@@ -602,7 +694,8 @@ def main(argv: list[str] | None = None) -> int:
             "file": item["rel_path"],
             "source": item.get("source"),
             "page": pg,
-            "model": args.model,
+            "model": used_model,
+            "service_tier": args.service_tier,
             "rotated": rotated,
             "repaired": repaired,
             "page_status": parsed.page_status,
@@ -611,6 +704,7 @@ def main(argv: list[str] | None = None) -> int:
             "tables": written,
             "input_tokens": in_tok,
             "output_tokens": out_tok,
+            "cost_usd": round(call_cost, 6),
             "at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         }
 
@@ -636,26 +730,31 @@ def main(argv: list[str] | None = None) -> int:
                     ckpt_fh.flush()
                     tot_in += int(rec["input_tokens"])
                     tot_out += int(rec["output_tokens"])
+                    run_cost += float(rec.get("cost_usd") or 0.0)
                     stats["pages"] += 1
                     stats[f"status_{rec['page_status']}"] += 1
+                    if rec.get("repaired"):
+                        stats["repaired"] += 1
+                    if str(rec.get("skip_reason") or "").startswith("ocr_prefilter"):
+                        stats["ocr_skipped"] += 1
                     stats["tables"] += int(rec["n_tables"])
-                    cur_cost = estimate_cost_usd(args.model, tot_in, tot_out)
-                    if cur_cost >= args.max_cost_usd:
+                    if run_cost >= args.max_cost_usd:
                         stop_event.set()
                     if stats["pages"] % 10 == 0 or stats["pages"] == len(eligible):
                         dt = max(time.time() - t0, 0.1)
                         print(
                             f"PROGRESS {stats['pages']}/{len(eligible)} | tables={stats['tables']} "
-                            f"| {stats['pages']/dt:.2f} pg/s | cost=${cur_cost:.4f}"
+                            f"| repaired={stats['repaired']} ocr_skip={stats['ocr_skipped']} "
+                            f"| {stats['pages']/dt:.2f} pg/s | run_cost=${run_cost:.4f}"
                         )
 
     dt = max(time.time() - t0, 0.1)
-    cur_cost = estimate_cost_usd(args.model, tot_in, tot_out)
     print(
-        f"DONE | pages={stats['pages']} tables={stats['tables']} errors={stats['errors']} "
+        f"DONE | pages={stats['pages']} tables={stats['tables']} repaired={stats['repaired']} "
+        f"ocr_skip={stats['ocr_skipped']} errors={stats['errors']} "
         f"| statuses={{tables:{stats['status_tables']}, no_tables:{stats['status_no_tables']}, "
         f"research:{stats['status_research_table']}, redacted:{stats['status_redacted_or_unreadable']}}} "
-        f"| elapsed={dt:.1f}s | cost=${cur_cost:.4f}"
+        f"| elapsed={dt:.1f}s | run_cost=${run_cost:.4f} (total_with_prior=${prev_cost + run_cost:.4f})"
     )
 
     if args.verify and emitted_tables:
