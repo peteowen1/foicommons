@@ -8,29 +8,29 @@
 # ///
 """Resumable full-archive scanned-PDF triage using gemini-decision-1.
 
-Benchmarked at 0.9983 ROC-AUC (100.0% recall, 0 FN at thr=0.50, cutting ~84% of
-non-statistical pages at ~$0.13 / 1,000 pages) in scripts/benchmark_decisions_triage.py.
+Benchmarked on 160 stratified ground-truth pages (scanned_wayback universe):
+- 768px grayscale @ 72 DPI: 0.9991 ROC-AUC, 100.0% recall (0 FN, 4/80 FP) at thr=0.50,
+  cutting >80% of non-statistical pages at ~$0.13 / 1,000 pages (0 output tokens).
 
-Design invariants:
-- PDFium is NOT thread-safe: every page is rendered sequentially on the main thread
-  in bounded batches, then sent concurrently to gemini-decision-1.
-- Every scored page is flushed immediately to an append-only JSONL checkpoint
-  (`scores.jsonl`) so crashes or Ctrl-C lose zero work or API spend.
-- Hard `--max-cost-usd` budget cap halts cleanly before exceeding budget.
-- Exports `triage_decisions.json` (all pages with P(stats)+P(chart) >= threshold)
-  and `to_transcribe_decisions.json` (stats pages ready for vision extraction).
+High-throughput & cost-saving architecture:
+- Multiprocess PDFium rendering (`--render-workers 4`, isolated per-process PDFium)
+  feeding a bounded producer-consumer queue so rendering and API calls fully overlap.
+- Thread-local persistent `genai.Client` per API worker (`--workers 40`) for HTTP/2
+  keep-alive connection reuse (eliminates per-page client init + TLS overhead).
+- Free local pre-filters before hitting the API:
+  1. Blank / solid-redacted page skip (`stddev < 3.5` on grayscale thumbnail).
+  2. Exact SHA-256 deduplication across re-released FOI pages (`$0.00` reuse).
+- Append-only JSONL checkpoint (`scores.jsonl`), periodic live JSON export every
+  `--export-every` pages, hard `--max-cost-usd` budget cap, and consecutive-error breaker.
 
 Examples:
-  # Dry run across all surveyed scanned PDFs (counts pages & projected cost)
+  # Dry run across all surveyed scanned PDFs
   python scripts/triage_decisions_archive.py --dry-run
 
-  # Score one agency with a $2 cap
-  python scripts/triage_decisions_archive.py --source dss --max-cost-usd 2.0
+  # Resume full archive sweep (auto-skips already-checkpointed pages)
+  uv run scripts/triage_decisions_archive.py --workers 40 --render-workers 4 --max-cost-usd 35.0
 
-  # Resume full archive triage (default $25 cap, 16 concurrent API workers)
-  python scripts/triage_decisions_archive.py --workers 16 --max-cost-usd 25.0
-
-  # Re-export filtered lists at a stricter/looser threshold without API calls
+  # Re-export filtered lists at a custom threshold without API calls
   python scripts/triage_decisions_archive.py --export-only --threshold 0.35
 """
 
@@ -39,9 +39,12 @@ from __future__ import annotations
 import argparse
 import concurrent.futures
 import csv
+import hashlib
 import io
 import json
+import queue
 import random
+import threading
 import time
 from collections import Counter
 from pathlib import Path
@@ -55,9 +58,10 @@ DEFAULT_SURVEYS = [
 ]
 DEFAULT_OUT_DIR = DEFAULT_ROOT / "data" / "extract" / "vision" / "decisions_triage"
 
-# Calibrated from 160-page benchmark: ~1,289 input tokens/page, 0 output tokens, $0.10 / 1M input tokens
+# Calibrated from 160-page benchmark: 1,289 input tokens/page, 0 output tokens, $0.10 / 1M input tokens
 PRICE_PER_MILLION_INPUT_USD = 0.10
 EST_TOKENS_PER_PAGE = 1289.0
+BLANK_STDDEV_THRESHOLD = 3.5
 
 DECISION_QUESTIONS = {
     "page_kind": {
@@ -82,6 +86,18 @@ DECISION_QUESTIONS = {
     }
 }
 
+_THREAD_LOCAL = threading.local()
+
+
+def _get_thread_client():
+    client = getattr(_THREAD_LOCAL, "client", None)
+    if client is None:
+        from google import genai
+
+        client = genai.Client(http_options={"api_version": "v1beta"})
+        _THREAD_LOCAL.client = client
+    return client
+
 
 def norm_path(p: str) -> str:
     return p.replace("\\", "/").strip().lower()
@@ -89,6 +105,57 @@ def norm_path(p: str) -> str:
 
 def norm_key(file_path: str, page: int) -> tuple[str, int]:
     return (norm_path(file_path), int(page))
+
+
+def is_blank_or_solid_gray(pil_gray, stddev_threshold: float = BLANK_STDDEV_THRESHOLD) -> bool:
+    """Return True if a grayscale page image is blank white or solid black redaction."""
+    from PIL import ImageStat
+
+    st = ImageStat.Stat(pil_gray)
+    return float(st.stddev[0]) < stddev_threshold
+
+
+def make_blank_record(item: dict, sha256_hex: str) -> dict:
+    return {
+        "file": item["file"],
+        "source": item.get("source", ""),
+        "reference": item.get("reference", ""),
+        "title": item.get("title", ""),
+        "page": int(item["page"]),
+        "pred_choice": "none",
+        "p_stats": 0.0,
+        "p_chart": 0.0,
+        "p_none": 1.0,
+        "p_pos": 0.0,
+        "confidence": 1.0,
+        "input_tokens": 0,
+        "output_tokens": 0,
+        "sha256": sha256_hex,
+        "skip_reason": "blank_or_solid",
+        "scored_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+    }
+
+
+def make_dedup_record(item: dict, cached: dict, sha256_hex: str) -> dict:
+    return {
+        "file": item["file"],
+        "source": item.get("source", ""),
+        "reference": item.get("reference", ""),
+        "title": item.get("title", ""),
+        "page": int(item["page"]),
+        "pred_choice": cached.get("pred_choice", "none"),
+        "p_stats": float(cached.get("p_stats", 0.0)),
+        "p_chart": float(cached.get("p_chart", 0.0)),
+        "p_none": float(cached.get("p_none", 1.0)),
+        "p_pos": float(cached.get("p_pos", 0.0)),
+        "confidence": float(cached.get("confidence", 1.0)),
+        "input_tokens": 0,
+        "output_tokens": 0,
+        "sha256": sha256_hex,
+        "skip_reason": "sha256_dedup",
+        "dedup_from": f"{cached.get('file', '')}#p{cached.get('page', '')}",
+        "scored_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+    }
 
 
 def load_survey_docs(
@@ -153,11 +220,12 @@ def load_survey_docs(
     return docs
 
 
-def load_checkpoint(jsonl_path: Path) -> dict[tuple[str, int], dict]:
-    """Load previously scored pages from append-only JSONL checkpoint."""
+def load_checkpoint(jsonl_path: Path) -> tuple[dict[tuple[str, int], dict], dict[str, dict]]:
+    """Load scored pages + sha256 lookup from append-only JSONL checkpoint."""
     done: dict[tuple[str, int], dict] = {}
+    by_sha: dict[str, dict] = {}
     if not jsonl_path.exists():
-        return done
+        return done, by_sha
     with jsonl_path.open("r", encoding="utf-8") as fh:
         for line in fh:
             line = line.strip()
@@ -169,25 +237,24 @@ def load_checkpoint(jsonl_path: Path) -> dict[tuple[str, int], dict]:
                 continue
             if "file" in rec and "page" in rec:
                 done[norm_key(rec["file"], rec["page"])] = rec
-    return done
+                sha = rec.get("sha256")
+                if sha and sha not in by_sha:
+                    by_sha[sha] = rec
+    return done, by_sha
 
 
 def estimate_cost_usd(total_input_tokens: int) -> float:
     return (total_input_tokens / 1_000_000.0) * PRICE_PER_MILLION_INPUT_USD
 
 
-def render_doc_pages(
-    doc_info: dict,
-    pages_1based: list[int],
-    *,
-    dpi: int = 100,
-    max_dim: int = 1024,
-    jpeg_quality: int = 75,
-) -> tuple[list[tuple[dict, bytes]], list[tuple[str, int, str]]]:
-    """Open one PDF once on the main thread and render requested 1-based pages."""
+def render_doc_pages_worker(
+    task: tuple[dict, list[int], int, int, int, bool]
+) -> tuple[list[tuple[dict, bytes, str, bool]], list[tuple[str, int, str]]]:
+    """Top-level picklable worker for ProcessPoolExecutor (isolated PDFium instance)."""
+    doc_info, pages_1based, dpi, max_dim, jpeg_quality, grayscale = task
     import pypdfium2 as pdfium
 
-    rendered: list[tuple[dict, bytes]] = []
+    rendered: list[tuple[dict, bytes, str, bool]] = []
     errors: list[tuple[str, int, str]] = []
     fp = doc_info["file"]
     try:
@@ -205,10 +272,14 @@ def render_doc_pages(
             try:
                 page = pdf[pg - 1]
                 bmp = page.render(scale=dpi / 72.0)
-                pil_img = bmp.to_pil().convert("RGB")
+                pil_img = bmp.to_pil().convert("L" if grayscale else "RGB")
+                pil_gray = pil_img if grayscale else pil_img.convert("L")
+                blank = is_blank_or_solid_gray(pil_gray)
                 pil_img.thumbnail((max_dim, max_dim))
                 buf = io.BytesIO()
                 pil_img.save(buf, format="JPEG", quality=jpeg_quality)
+                raw = buf.getvalue()
+                sha = hashlib.sha256(raw).hexdigest()
                 rendered.append(
                     (
                         {
@@ -218,7 +289,9 @@ def render_doc_pages(
                             "title": doc_info["title"],
                             "page": int(pg),
                         },
-                        buf.getvalue(),
+                        raw,
+                        sha,
+                        blank,
                     )
                 )
             except Exception as exc:
@@ -231,17 +304,16 @@ def render_doc_pages(
 def score_image(
     item: dict,
     img_bytes: bytes,
+    sha256_hex: str,
     *,
     model: str = "gemini-decision-1",
     max_retries: int = 4,
 ) -> dict:
-    """Call gemini-decision-1 on one JPEG page with bounded exponential backoff."""
-    from google import genai
-
+    """Call gemini-decision-1 using thread-local keep-alive client with backoff."""
     last_exc: Exception | None = None
     for attempt in range(max_retries):
         try:
-            client = genai.Client(http_options={"api_version": "v1beta"})
+            client = _get_thread_client()
             res = client.decisions.create(
                 model=model,
                 input=[{"type": "image", "data": img_bytes, "mime_type": "image/jpeg"}],
@@ -267,6 +339,7 @@ def score_image(
                 "confidence": round(float(ans.confidence), 6),
                 "input_tokens": int(usage.get("total_input_tokens", 0)),
                 "output_tokens": int(usage.get("total_output_tokens", 0)),
+                "sha256": sha256_hex,
                 "scored_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
             }
         except Exception as exc:
@@ -291,6 +364,8 @@ def export_triage_outputs(
     by_source: dict[str, dict[str, int]] = {}
     total_in = 0
     total_out = 0
+    skipped_blank = 0
+    skipped_dedup = 0
 
     for r in records:
         src = r.get("source") or "unknown"
@@ -298,6 +373,11 @@ def export_triage_outputs(
         st["scored"] += 1
         total_in += int(r.get("input_tokens") or 0)
         total_out += int(r.get("output_tokens") or 0)
+        sr = r.get("skip_reason")
+        if sr == "blank_or_solid":
+            skipped_blank += 1
+        elif sr == "sha256_dedup":
+            skipped_dedup += 1
         p_pos = float(r.get("p_pos") or 0.0)
         if p_pos >= threshold:
             kind = "stats" if float(r.get("p_stats") or 0.0) >= float(r.get("p_chart") or 0.0) else "chart"
@@ -328,6 +408,8 @@ def export_triage_outputs(
         "pages_positive": len(positives),
         "pages_stats": len(to_transcribe),
         "pages_chart": len(positives) - len(to_transcribe),
+        "pages_skipped_blank": skipped_blank,
+        "pages_skipped_dedup": skipped_dedup,
         "kept_rate": round(len(positives) / max(1, len(records)), 4),
         "total_input_tokens": total_in,
         "total_output_tokens": total_out,
@@ -339,19 +421,25 @@ def export_triage_outputs(
 
 
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(description="Resumable gemini-decision-1 scanned FOI archive triage")
+    ap = argparse.ArgumentParser(description="Resumable high-throughput gemini-decision-1 FOI archive triage")
     ap.add_argument("--survey", type=Path, action="append", help="Survey CSV path (repeatable; defaults to all 3)")
     ap.add_argument("--out-dir", type=Path, default=DEFAULT_OUT_DIR)
     ap.add_argument("--source", action="append", help="Filter to specific agency source(s), repeatable")
-    ap.add_argument("--include-mixed", action="store_true", help="Include mixed PDFs with scanned>0 (not only scanned-only)")
+    ap.add_argument("--include-mixed", action="store_true", help="Include mixed PDFs with scanned>0")
     ap.add_argument("--threshold", type=float, default=0.50, help="P(stats)+P(chart) keep threshold (default 0.50)")
-    ap.add_argument("--workers", type=int, default=16, help="Concurrent API workers (default 16)")
-    ap.add_argument("--batch-size", type=int, default=64, help="Pages rendered per batch before API dispatch")
-    ap.add_argument("--dpi", type=int, default=100, help="PDFium render DPI (default 100)")
-    ap.add_argument("--limit", type=int, default=0, help="Max NEW pages to score in this run (0 = unlimited)")
-    ap.add_argument("--max-cost-usd", type=float, default=25.0, help="Hard USD cap across checkpoint + this run")
-    ap.add_argument("--dry-run", action="store_true", help="Count eligible docs/pages and projected cost without calling API")
-    ap.add_argument("--export-only", action="store_true", help="Re-export filtered JSONs from checkpoint without calling API")
+    ap.add_argument("--workers", type=int, default=40, help="Concurrent API worker threads (default 40)")
+    ap.add_argument("--render-workers", type=int, default=4, help="Parallel PDFium render processes (default 4)")
+    ap.add_argument("--chunk-size", type=int, default=32, help="Pages per PDFium render task (default 32)")
+    ap.add_argument("--dpi", type=int, default=72, help="PDFium render DPI (default 72)")
+    ap.add_argument("--max-dim", type=int, default=768, help="Max thumbnail dimension in px (default 768)")
+    ap.add_argument("--rgb", action="store_true", help="Render RGB instead of grayscale (default: grayscale)")
+    ap.add_argument("--no-skip-blank", action="store_true", help="Disable local blank/solid-redacted page skip")
+    ap.add_argument("--no-dedup", action="store_true", help="Disable exact SHA-256 duplicate-page reuse")
+    ap.add_argument("--export-every", type=int, default=2000, help="Refresh summary/JSON exports every N pages")
+    ap.add_argument("--limit", type=int, default=0, help="Max NEW pages to process in this run (0 = unlimited)")
+    ap.add_argument("--max-cost-usd", type=float, default=35.0, help="Hard USD cap across checkpoint + this run")
+    ap.add_argument("--dry-run", action="store_true", help="Count eligible docs/pages and projected cost without API")
+    ap.add_argument("--export-only", action="store_true", help="Re-export filtered JSONs from checkpoint without API")
     args = ap.parse_args(argv)
 
     surveys = args.survey if args.survey else DEFAULT_SURVEYS
@@ -361,7 +449,7 @@ def main(argv: list[str] | None = None) -> int:
     ckpt_path = out_dir / "scores.jsonl"
     err_path = out_dir / "errors.jsonl"
 
-    scored = load_checkpoint(ckpt_path)
+    scored, by_sha = load_checkpoint(ckpt_path)
     if args.export_only:
         summary = export_triage_outputs(scored, out_dir, threshold=args.threshold)
         print(json.dumps(summary, indent=2))
@@ -369,24 +457,31 @@ def main(argv: list[str] | None = None) -> int:
 
     docs = load_survey_docs(surveys, sources=sources, include_mixed=args.include_mixed, check_exists=True)
     total_pages = sum(d["pages"] for d in docs)
-    todo_by_doc: list[tuple[dict, list[int]]] = []
+    render_tasks: list[tuple[dict, list[int], int, int, int, bool]] = []
     todo_pages = 0
+    src_counts: Counter = Counter()
+    remaining_limit = args.limit if args.limit > 0 else 10**12
+
     for d in docs:
+        if remaining_limit <= 0:
+            break
         missing = [pg for pg in range(1, d["pages"] + 1) if norm_key(d["file"], pg) not in scored]
-        if missing:
-            todo_by_doc.append((d, missing))
-            todo_pages += len(missing)
+        if not missing:
+            continue
+        todo_pages += len(missing)
+        src_counts[d["source"]] += len(missing)
+        take = missing[:remaining_limit]
+        remaining_limit -= len(take)
+        for i in range(0, len(take), args.chunk_size):
+            render_tasks.append((d, take[i : i + args.chunk_size], args.dpi, args.max_dim, 75, not args.rgb))
 
     spent_tokens = sum(int(r.get("input_tokens") or 0) for r in scored.values())
     spent_usd = estimate_cost_usd(spent_tokens)
     planned_pages = min(todo_pages, args.limit) if args.limit > 0 else todo_pages
     proj_add_usd = (planned_pages * EST_TOKENS_PER_PAGE / 1_000_000.0) * PRICE_PER_MILLION_INPUT_USD
-    src_counts = Counter()
-    for d, pgs in todo_by_doc:
-        src_counts[d["source"]] += len(pgs)
 
     print(f"Eligible scanned docs: {len(docs):,} ({total_pages:,} total pages)")
-    print(f"Already checkpointed:  {len(scored):,} pages (${spent_usd:.4f} spent)")
+    print(f"Already checkpointed:  {len(scored):,} pages (${spent_usd:.4f} spent, {len(by_sha):,} unique hashes)")
     print(f"Remaining unscored:    {todo_pages:,} pages (planned this run: {planned_pages:,}, est +${proj_add_usd:.2f})")
     print(f"Top remaining sources: {src_counts.most_common(8)}")
 
@@ -396,7 +491,6 @@ def main(argv: list[str] | None = None) -> int:
             print("Exported checkpoint summary:", json.dumps({k: v for k, v in summary.items() if k != "by_source"}))
         return 0
 
-    # Fail fast before rendering PDFs if google-genai or pypdfium2 is missing (use `uv run scripts/triage_decisions_archive.py ...`)
     try:
         from google import genai  # noqa: F401
         import pypdfium2  # noqa: F401
@@ -406,95 +500,191 @@ def main(argv: list[str] | None = None) -> int:
         ) from exc
 
     t_start = time.time()
-    scored_this_run = 0
-    attempted_this_run = 0
-    err_this_run = 0
-    consecutive_errors = 0
-    budget_halted = False
-    error_halted = False
-    pending_batch: list[tuple[dict, bytes]] = []
+    lock = threading.Lock()
+    stop_event = threading.Event()
+    work_q: queue.Queue = queue.Queue(maxsize=max(128, args.workers * 4))
+    sentinel = object()
 
-    def flush_batch(batch: list[tuple[dict, bytes]]) -> None:
-        nonlocal spent_tokens, scored_this_run, attempted_this_run, err_this_run, consecutive_errors
-        if not batch:
-            return
-        with concurrent.futures.ThreadPoolExecutor(max_workers=args.workers) as ex:
-            futs = {ex.submit(score_image, item, img): item for item, img in batch}
-            with ckpt_path.open("a", encoding="utf-8") as ckfh, err_path.open("a", encoding="utf-8") as erfh:
-                for fut in concurrent.futures.as_completed(futs):
-                    item = futs[fut]
-                    attempted_this_run += 1
-                    try:
-                        rec = fut.result()
-                        ckfh.write(json.dumps(rec) + "\n")
-                        ckfh.flush()
-                        scored[norm_key(rec["file"], rec["page"])] = rec
-                        spent_tokens += int(rec.get("input_tokens") or 0)
-                        scored_this_run += 1
-                        consecutive_errors = 0
-                    except Exception as exc:
-                        erfh.write(
-                            json.dumps({"stage": "api", "file": item["file"], "page": item["page"], "err": repr(exc)})
-                            + "\n"
-                        )
-                        erfh.flush()
-                        err_this_run += 1
-                        consecutive_errors += 1
+    state = {
+        "spent_tokens": spent_tokens,
+        "processed": 0,
+        "api_scored": 0,
+        "blank_skipped": 0,
+        "dedup_skipped": 0,
+        "errors": 0,
+        "consecutive_errors": 0,
+        "budget_halted": False,
+        "error_halted": False,
+        "next_progress": 250,
+        "next_export": args.export_every if args.export_every > 0 else 10**12,
+    }
 
-    for d, missing_pages in todo_by_doc:
-        if args.limit > 0 and attempted_this_run + len(pending_batch) >= args.limit:
-            break
-        if estimate_cost_usd(spent_tokens) >= args.max_cost_usd:
-            budget_halted = True
-            break
-        if consecutive_errors >= 10:
-            error_halted = True
-            break
+    ckfh = ckpt_path.open("a", encoding="utf-8")
+    erfh = err_path.open("a", encoding="utf-8")
 
-        # Cap pages taken from this doc if --limit is tight
-        take = missing_pages
-        if args.limit > 0:
-            rem = args.limit - (attempted_this_run + len(pending_batch))
-            take = missing_pages[: max(0, rem)]
-        if not take:
-            break
+    def record_success(rec: dict, *, from_api: bool = False, blank: bool = False, dedup: bool = False) -> None:
+        with lock:
+            ckfh.write(json.dumps(rec) + "\n")
+            ckfh.flush()
+            scored[norm_key(rec["file"], rec["page"])] = rec
+            sha = rec.get("sha256")
+            if sha and sha not in by_sha:
+                by_sha[sha] = rec
+            state["spent_tokens"] += int(rec.get("input_tokens") or 0)
+            state["processed"] += 1
+            if from_api:
+                state["api_scored"] += 1
+                state["consecutive_errors"] = 0
+            if blank:
+                state["blank_skipped"] += 1
+            if dedup:
+                state["dedup_skipped"] += 1
 
-        # Render in chunks of batch_size so memory stays bounded on 1,000-page PDFs
-        for i in range(0, len(take), args.batch_size):
-            chunk = take[i : i + args.batch_size]
-            rendered, rerrs = render_doc_pages(d, chunk, dpi=args.dpi)
-            if rerrs:
-                with err_path.open("a", encoding="utf-8") as erfh:
-                    for fp, pg, emsg in rerrs:
-                        erfh.write(json.dumps({"stage": "render", "file": fp, "page": pg, "err": emsg}) + "\n")
-                        err_this_run += 1
-                        attempted_this_run += 1
-            pending_batch.extend(rendered)
-            if len(pending_batch) >= args.batch_size:
-                flush_batch(pending_batch)
-                pending_batch = []
-                elapsed = time.time() - t_start
-                rate = scored_this_run / max(0.1, elapsed)
+            if estimate_cost_usd(state["spent_tokens"]) >= args.max_cost_usd:
+                state["budget_halted"] = True
+                stop_event.set()
+
+            if state["processed"] >= state["next_progress"]:
+                elapsed = max(0.1, time.time() - t_start)
+                rate = state["processed"] / elapsed
                 print(
-                    f"[progress] +{scored_this_run:,}/{planned_pages:,} pages "
-                    f"({rate:.1f} pg/s, errors={err_this_run}, spent=${estimate_cost_usd(spent_tokens):.4f})",
+                    f"[progress] +{state['processed']:,}/{planned_pages:,} pages "
+                    f"({rate:.1f} pg/s | api={state['api_scored']:,} blank={state['blank_skipped']:,} "
+                    f"dedup={state['dedup_skipped']:,} err={state['errors']} | "
+                    f"spent=${estimate_cost_usd(state['spent_tokens']):.4f})",
                     flush=True,
                 )
-                if estimate_cost_usd(spent_tokens) >= args.max_cost_usd:
-                    budget_halted = True
-                    break
-                if consecutive_errors >= 10:
-                    error_halted = True
-                    break
+                state["next_progress"] += 250
 
-    if pending_batch and not budget_halted and not error_halted:
-        flush_batch(pending_batch)
+            if state["processed"] >= state["next_export"]:
+                export_triage_outputs(scored, out_dir, threshold=args.threshold)
+                state["next_export"] += args.export_every
+
+    def record_error(stage: str, fp: str, pg: int, emsg: str) -> None:
+        with lock:
+            erfh.write(json.dumps({"stage": stage, "file": fp, "page": pg, "err": emsg}) + "\n")
+            erfh.flush()
+            state["errors"] += 1
+            if stage == "api":
+                state["consecutive_errors"] += 1
+                if state["consecutive_errors"] >= 15:
+                    state["error_halted"] = True
+                    stop_event.set()
+
+    def api_worker() -> None:
+        while True:
+            job = work_q.get()
+            try:
+                if job is sentinel:
+                    return
+                if stop_event.is_set():
+                    continue
+                item, img_bytes, sha = job
+                if not args.no_dedup:
+                    with lock:
+                        hit = by_sha.get(sha)
+                    if hit is not None:
+                        record_success(make_dedup_record(item, hit, sha), dedup=True)
+                        continue
+                try:
+                    rec = score_image(item, img_bytes, sha)
+                    record_success(rec, from_api=True)
+                except Exception as exc:
+                    record_error("api", item["file"], item["page"], repr(exc))
+            finally:
+                work_q.task_done()
+
+    threads = [threading.Thread(target=api_worker, daemon=True) for _ in range(args.workers)]
+    for t in threads:
+        t.start()
+
+    try:
+        if args.render_workers <= 1:
+            for rtask in render_tasks:
+                if stop_event.is_set():
+                    break
+                rendered, rerrs = render_doc_pages_worker(rtask)
+                for fp, pg, emsg in rerrs:
+                    record_error("render", fp, pg, emsg)
+                for item, raw, sha, blank in rendered:
+                    if stop_event.is_set():
+                        break
+                    if blank and not args.no_skip_blank:
+                        record_success(make_blank_record(item, sha), blank=True)
+                    elif not args.no_dedup and sha in by_sha:
+                        with lock:
+                            hit = by_sha.get(sha)
+                        if hit is not None:
+                            record_success(make_dedup_record(item, hit, sha), dedup=True)
+                        else:
+                            work_q.put((item, raw, sha))
+                    else:
+                        work_q.put((item, raw, sha))
+        else:
+            # Bounded submission window so RAM stays low across 7,000+ PDFs
+            max_inflight = args.render_workers * 3
+            with concurrent.futures.ProcessPoolExecutor(max_workers=args.render_workers) as pool:
+                it = iter(render_tasks)
+                inflight: set[concurrent.futures.Future] = set()
+                for _ in range(max_inflight):
+                    nxt = next(it, None)
+                    if nxt is None:
+                        break
+                    inflight.add(pool.submit(render_doc_pages_worker, nxt))
+
+                while inflight:
+                    done_futs, inflight = concurrent.futures.wait(
+                        inflight, return_when=concurrent.futures.FIRST_COMPLETED
+                    )
+                    for fut in done_futs:
+                        if not stop_event.is_set():
+                            try:
+                                rendered, rerrs = fut.result()
+                            except Exception as exc:
+                                record_error("render_pool", "", 0, repr(exc))
+                                rendered, rerrs = [], []
+                            for fp, pg, emsg in rerrs:
+                                record_error("render", fp, pg, emsg)
+                            for item, raw, sha, blank in rendered:
+                                if stop_event.is_set():
+                                    break
+                                if blank and not args.no_skip_blank:
+                                    record_success(make_blank_record(item, sha), blank=True)
+                                else:
+                                    if not args.no_dedup:
+                                        with lock:
+                                            hit = by_sha.get(sha)
+                                        if hit is not None:
+                                            record_success(make_dedup_record(item, hit, sha), dedup=True)
+                                            continue
+                                    work_q.put((item, raw, sha))
+                        if not stop_event.is_set():
+                            nxt = next(it, None)
+                            if nxt is not None:
+                                inflight.add(pool.submit(render_doc_pages_worker, nxt))
+
+        for _ in range(args.workers):
+            work_q.put(sentinel)
+        for t in threads:
+            t.join()
+    finally:
+        ckfh.close()
+        erfh.close()
 
     summary = export_triage_outputs(scored, out_dir, threshold=args.threshold)
-    flag = " [HALTED AT BUDGET CAP]" if budget_halted else (" [HALTED ON CONSECUTIVE ERRORS]" if error_halted else "")
-    print(f"Done in {time.time() - t_start:.1f}s | +{scored_this_run:,} scored, {err_this_run} errors{flag}")
+    flag = (
+        " [HALTED AT BUDGET CAP]"
+        if state["budget_halted"]
+        else (" [HALTED ON CONSECUTIVE ERRORS]" if state["error_halted"] else "")
+    )
+    elapsed = max(0.1, time.time() - t_start)
+    print(
+        f"Done in {elapsed:.1f}s ({state['processed'] / elapsed:.1f} pg/s) | "
+        f"+{state['processed']:,} processed (api={state['api_scored']:,}, "
+        f"blank={state['blank_skipped']:,}, dedup={state['dedup_skipped']:,}, err={state['errors']}){flag}"
+    )
     print(json.dumps({k: v for k, v in summary.items() if k != "by_source"}, indent=2))
-    return 1 if error_halted else 0
+    return 1 if state["error_halted"] else 0
 
 
 if __name__ == "__main__":
