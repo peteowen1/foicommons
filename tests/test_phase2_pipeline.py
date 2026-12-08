@@ -1,0 +1,120 @@
+"""Unit tests for Phase 2 deduplication and structured vision table extraction."""
+
+from __future__ import annotations
+
+import json
+import sys
+from collections import Counter
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+import dedup_triage_queue as dtq  # noqa: E402
+import transcribe_vision as tv  # noqa: E402
+import vision_tools as vt  # noqa: E402
+
+
+def test_dedup_prefers_catalogue_canonical_and_skips_existing() -> None:
+    raw_items = [
+        # Duplicate in director-of-national-parks (not in catalogue)
+        {"file": "C:/dev/foicommons/data/raw/director-of-national-parks/a.pdf", "source": "director-of-national-parks", "reference": "", "title": "Copy", "page": 3, "p_pos": 0.92, "p_stats": 0.90, "p_chart": 0.02, "sha256": "sha_same"},
+        # Canonical copy in document_sources.csv
+        {"file": "C:/dev/foicommons/data/raw/dcceew/A.PDF", "source": "dcceew", "reference": "FOI-99", "title": "Main", "page": 3, "p_pos": 0.91, "p_stats": 0.89, "p_chart": 0.02, "sha256": "sha_same"},
+        # Legacy null-sha row caught via (doc_id, page)
+        {"file": "C:/dev/foicommons/data/raw/dss/old1.pdf", "source": "dss", "reference": "R1", "title": "Old", "page": 2, "p_pos": 0.80, "p_stats": 0.78, "p_chart": 0.02, "sha256": None},
+        {"file": "C:/dev/foicommons/data/raw/dss/old2.pdf", "source": "dss", "reference": "R1", "title": "Old", "page": 2, "p_pos": 0.80, "p_stats": 0.78, "p_chart": 0.02, "sha256": None},
+        # Already vision-extracted page -> must be excluded
+        {"file": "C:/dev/foicommons/data/raw/dss/done.pdf", "source": "dss", "reference": "R2", "title": "Done", "page": 1, "p_pos": 0.99, "p_stats": 0.99, "p_chart": 0.00, "sha256": "sha_done"},
+    ]
+    doc_sources = {
+        "data/raw/dcceew/a.pdf": {"doc_id": "doc_dcceew", "local_path": "data/raw/dcceew/A.PDF", "source": "dcceew"},
+        "data/raw/dss/old1.pdf": {"doc_id": "doc_old", "local_path": "data/raw/dss/old1.pdf", "source": "dss"},
+        "data/raw/dss/done.pdf": {"doc_id": "doc_done", "local_path": "data/raw/dss/done.pdf", "source": "dss"},
+    }
+    manifest_ids = {
+        "data/raw/dss/old2.pdf": "doc_old",
+        "data/raw/director-of-national-parks/a.pdf": "doc_dcceew",
+    }
+    existing = {("doc_done", 1)}
+
+    dedup, summary = dtq.deduplicate_records(
+        raw_items=raw_items,
+        scores_meta={},
+        doc_sources=doc_sources,
+        manifest_ids=manifest_ids,
+        existing_vision=existing,
+        hash_missing=False,
+    )
+    assert summary["raw_stats_pages"] == 5
+    assert summary["unique_stats_pages"] == 3
+    assert summary["already_vision_extracted"] == 1
+    assert summary["remaining_to_transcribe"] == 2
+    by_src = {r["source"]: r for r in dedup}
+    assert "dcceew" in by_src
+    assert by_src["dcceew"]["rel_path"] == "data/raw/dcceew/A.PDF"
+    assert by_src["dcceew"]["duplicate_count"] == 2
+    assert len(by_src["dcceew"]["aliases"]) == 1
+    assert by_src["dss"]["duplicate_count"] == 2
+
+
+def test_serialize_and_verify_roundtrip_with_vision_tools(tmp_path: Path) -> None:
+    # Build a synthetic RapidOCR JSON containing every number in our table
+    vision_dir = tmp_path / "vision"
+    ocr_path = vision_dir / "ocr" / "ato" / "FOI-1" / "p0004.json"
+    ocr_path.parent.mkdir(parents=True, exist_ok=True)
+    ocr_tokens = [
+        ([[0, 0], [50, 0], [50, 10], [0, 10]], "NSW 1,250 350 1,600", 0.99),
+        ([[0, 20], [50, 20], [50, 30], [0, 30]], "VIC 900 400 1,300", 0.99),
+        ([[0, 40], [50, 40], [50, 50], [0, 50]], "Total 2,150 750 2,900", 0.99),
+    ]
+    ocr_path.write_text(json.dumps(ocr_tokens), encoding="utf-8")
+
+    tbl = tv.ExtractedTable(
+        title="Tax filings by state, 2024-25",
+        units="counts",
+        notes="Printed total row omitted into col_totals",
+        columns=["State", "Individual", "Company", "Total"],
+        rows=[
+            ["NSW", "1,250", "350", "$1,600"],
+            ["VIC", "900", "400", "1,300"],
+        ],
+        row_sums=[tv.RowSumRule(parts=["Individual", "Company"], total="Total", tol=0.0)],
+        col_totals=[
+            tv.ColTotalRule(
+                col="Total",
+                group_by=None,
+                totals=[tv.ColTotalEntry(group="all", value="2,900")],
+                tol=0.0,
+            )
+        ],
+    )
+    item = {
+        "source": "ato",
+        "reference": "FOI-1",
+        "title": "ATO filings",
+        "page": 4,
+        "rel_path": "data/raw/ato/file.pdf",
+        "file": str(tmp_path / "missing_for_text_layer.pdf"),
+        "page_sha256": "abc",
+        "doc_id": "doc1",
+    }
+    fkey = tv.doc_folder_key(item, Counter({("ato", "FOI-1"): 1}))
+    csv_path, meta_path = tv.serialize_table_artifacts(
+        table=tbl,
+        item=item,
+        out_dir=vision_dir,
+        folder_key=fkey,
+        table_idx=1,
+        model="gemini-4-hydrogen",
+        ocr_rel_paths=[ocr_path.as_posix()],
+    )
+    assert csv_path.exists()
+    assert meta_path.exists()
+    meta = json.loads(meta_path.read_text(encoding="utf-8"))
+    # Point source_pdf to a nonexistent path so pdftotext returns empty (scanned mode)
+    meta["source_pdf"] = str(tmp_path / "nonexistent.pdf")
+
+    res = vt.check_table(csv_path.as_posix()[:-4], meta)
+    assert res["ocr"] == "pass", res
+    assert res["row_sums"] == "pass", res
+    assert res["col_totals"] == "pass", res
+    assert res["status"] == "pass", res

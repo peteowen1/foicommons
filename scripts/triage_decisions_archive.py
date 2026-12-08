@@ -392,6 +392,9 @@ def export_triage_outputs(
                 "p_pos": r["p_pos"],
                 "p_stats": r["p_stats"],
                 "p_chart": r["p_chart"],
+                "sha256": r.get("sha256"),
+                "skip_reason": sr,
+                "dedup_from": r.get("dedup_from"),
             }
             positives.append(entry)
             if kind == "stats":
