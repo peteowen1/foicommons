@@ -452,9 +452,9 @@
         <strong>Verified</strong> tables passed independent OCR and arithmetic sum checks; <strong>Machine leads</strong> are automated text-layer extractions linked to their source release.
       </p>
       <div class="parquet-links">
-        <a class="btn-ghost" href="../data/public/tables.parquet" download>tables.parquet</a>
-        <a class="btn-ghost" href="../data/public/verified_facts.parquet" download>verified_facts.parquet</a>
-        <a class="btn-ghost" href="../data/public/manifest.json" target="_blank" rel="noopener">manifest.json</a>
+        <a id="dl-tables" class="btn-ghost" href="../data/public/tables.parquet" download>tables.parquet</a>
+        <a id="dl-facts" class="btn-ghost" href="../data/public/verified_facts.parquet" download>verified_facts.parquet</a>
+        <a id="dl-manifest" class="btn-ghost" href="../data/public/manifest.json" target="_blank" rel="noopener">manifest.json</a>
       </div>
     </div>
 
@@ -676,6 +676,9 @@
     }
 
     async function init() {
+      $("dl-tables").href = DATA_BASE + "tables.parquet";
+      $("dl-facts").href = DATA_BASE + "verified_facts.parquet";
+      $("dl-manifest").href = DATA_BASE + "manifest.json";
       const res = await fetch(DATA_BASE + "explorer_index.json");
       if (!res.ok) throw new Error(`HTTP ${res.status} loading explorer_index.json`);
       const data = await res.json();

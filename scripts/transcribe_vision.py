@@ -396,6 +396,10 @@ def call_gemini_extract(
             return parsed, in_tok, out_tok
         except Exception as exc:
             last_err = exc
+            msg = str(exc).lower()
+            # Stop immediately on billing / quota depletion (HTTP 402) without wasting retries
+            if "402" in msg or "payment_required" in msg or "prepayment credits are depleted" in msg:
+                raise RuntimeError(f"BILLING_402: {exc}") from exc
             if attempt + 1 < max_retries:
                 time.sleep(min(2.0 * (2**attempt), 20.0))
     raise RuntimeError(f"Gemini extraction failed after {max_retries} attempts: {last_err}") from last_err
@@ -621,6 +625,9 @@ def main(argv: list[str] | None = None) -> int:
                 except Exception as exc:
                     stats["errors"] += 1
                     print(f"ERR {it['rel_path']} p{it['page']}: {exc}", file=sys.stderr)
+                    if "BILLING_402" in str(exc):
+                        print("STOPPING: API billing/prepayment credits depleted (HTTP 402).", file=sys.stderr)
+                        stop_event.set()
                     continue
                 if rec.get("skipped_cap"):
                     continue
