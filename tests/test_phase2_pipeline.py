@@ -144,3 +144,11 @@ def test_watermark_text_layer_does_not_veto_ocr_pass(tmp_path: Path, monkeypatch
     assert res["row_sums"] == "pass", res
     assert res["text_layer"].startswith("n/a"), res
     assert res["status"] == "pass", res
+
+
+def test_public_explorer_html_and_manifest_exist() -> None:
+    root = Path(__file__).resolve().parents[1]
+    html = (root / "web" / "index.html").read_text(encoding="utf-8")
+    assert "Australian FOI Data Commons" in html
+    assert "explorer_index.json" in html
+    assert "<dialog" in html

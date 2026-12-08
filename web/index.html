@@ -1,0 +1,739 @@
+<!DOCTYPE html>
+<html lang="en-AU">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Australian FOI Data Commons — Open Government Tables</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Newsreader:opsz,wght@6..72,600;6..72,700&display=swap" rel="stylesheet" />
+  <style>
+    :root {
+      --bg: #FAF9F6;
+      --surface: #FFFFFF;
+      --surface-subtle: #F3F1EB;
+      --ink: #111827;
+      --muted: #525866;
+      --border: #E3DFD6;
+      --accent: #0F5C4D;
+      --accent-soft: #E6F2EF;
+      --lead: #8F4F0C;
+      --lead-soft: #FBF1E3;
+      --flag: #9B2C2C;
+      --flag-soft: #FCECEC;
+      --font-display: "Newsreader", Georgia, serif;
+      --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      --text-heading: 1.125rem;
+      --text-body: 0.9375rem;
+      --text-sm: 0.8125rem;
+      --radius: 8px;
+    }
+
+    * { box-sizing: border-box; }
+
+    body {
+      margin: 0;
+      background: var(--bg);
+      color: var(--ink);
+      font-family: var(--font-sans);
+      font-size: var(--text-body);
+      line-height: 1.5;
+      font-variant-numeric: tabular-nums;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    a { color: var(--accent); text-decoration-thickness: 1px; text-underline-offset: 2px; }
+    a:hover { text-decoration-thickness: 2px; }
+
+    .topbar {
+      background: var(--surface);
+      border-bottom: 1px solid var(--border);
+      position: sticky;
+      top: 0;
+      z-index: 20;
+    }
+
+    .wrap {
+      max-width: 1220px;
+      margin: 0 auto;
+      padding: 0 1.25rem;
+    }
+
+    .nav-row {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 1rem;
+      padding: 0.9rem 0;
+      flex-wrap: wrap;
+    }
+
+    .brand {
+      display: flex;
+      align-items: baseline;
+      gap: 0.75rem;
+      flex-wrap: wrap;
+    }
+
+    .brand h1 {
+      margin: 0;
+      font-family: var(--font-display);
+      font-size: clamp(1.45rem, 2.4vw, 1.85rem);
+      font-weight: 700;
+      letter-spacing: -0.025em;
+      line-height: 1.1;
+    }
+
+    .brand-tag {
+      font-size: var(--text-sm);
+      color: var(--muted);
+    }
+
+    .kpi-strip {
+      display: flex;
+      gap: 1.25rem;
+      flex-wrap: wrap;
+      font-size: var(--text-sm);
+      color: var(--muted);
+    }
+
+    .kpi-strip strong {
+      color: var(--ink);
+      font-weight: 600;
+    }
+
+    main {
+      padding: 1.5rem 0 3.5rem;
+    }
+
+    .intro-bar {
+      display: flex;
+      align-items: flex-end;
+      justify-content: space-between;
+      gap: 1.25rem;
+      margin-bottom: 1.25rem;
+      flex-wrap: wrap;
+    }
+
+    .intro-copy {
+      max-width: 65ch;
+      margin: 0;
+      color: var(--muted);
+      font-size: var(--text-body);
+    }
+
+    .parquet-links {
+      display: flex;
+      gap: 0.5rem;
+      flex-wrap: wrap;
+    }
+
+    .btn-ghost {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.35rem;
+      padding: 0.42rem 0.75rem;
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      background: var(--surface);
+      color: var(--ink);
+      font-size: var(--text-sm);
+      font-weight: 500;
+      text-decoration: none;
+      cursor: pointer;
+    }
+
+    .btn-ghost:hover { border-color: var(--accent); color: var(--accent); }
+
+    .btn-primary {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.4rem;
+      padding: 0.48rem 0.9rem;
+      border: 1px solid var(--accent);
+      border-radius: var(--radius);
+      background: var(--accent);
+      color: #FFFFFF;
+      font-size: var(--text-sm);
+      font-weight: 600;
+      text-decoration: none;
+      cursor: pointer;
+    }
+
+    .btn-primary:hover { filter: brightness(1.08); }
+
+    /* Controls */
+    .controls {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 0.9rem;
+      display: grid;
+      grid-template-columns: minmax(240px, 1.8fr) minmax(200px, 1.1fr) auto auto;
+      gap: 0.75rem;
+      align-items: center;
+      margin-bottom: 1rem;
+    }
+
+    @media (max-width: 900px) {
+      .controls { grid-template-columns: 1fr; }
+    }
+
+    .search-input, .select-input {
+      width: 100%;
+      padding: 0.55rem 0.75rem;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      font: inherit;
+      font-size: var(--text-body);
+      background: var(--bg);
+      color: var(--ink);
+    }
+
+    .search-input:focus, .select-input:focus {
+      outline: 2px solid var(--accent);
+      outline-offset: 1px;
+      background: var(--surface);
+    }
+
+    .tier-pills {
+      display: flex;
+      gap: 0.35rem;
+      flex-wrap: wrap;
+    }
+
+    .pill {
+      padding: 0.45rem 0.75rem;
+      border: 1px solid var(--border);
+      border-radius: 999px;
+      background: var(--surface);
+      color: var(--muted);
+      font: inherit;
+      font-size: var(--text-sm);
+      font-weight: 500;
+      cursor: pointer;
+    }
+
+    .pill[aria-pressed="true"] {
+      background: var(--ink);
+      border-color: var(--ink);
+      color: #FFFFFF;
+    }
+
+    /* Quick-topic chips */
+    .topics {
+      display: flex;
+      align-items: center;
+      gap: 0.45rem;
+      flex-wrap: wrap;
+      margin-bottom: 1.1rem;
+      font-size: var(--text-sm);
+      color: var(--muted);
+    }
+
+    .topic-chip {
+      border: 1px solid var(--border);
+      background: var(--surface-subtle);
+      color: var(--ink);
+      border-radius: 6px;
+      padding: 0.25rem 0.6rem;
+      font: inherit;
+      font-size: var(--text-sm);
+      cursor: pointer;
+    }
+
+    .topic-chip:hover { border-color: var(--accent); color: var(--accent); }
+
+    .status-row {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 0.6rem;
+      font-size: var(--text-sm);
+      color: var(--muted);
+      flex-wrap: wrap;
+      gap: 0.5rem;
+    }
+
+    /* Results table */
+    .table-wrap {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      overflow-x: auto;
+    }
+
+    table.catalog {
+      width: 100%;
+      border-collapse: collapse;
+      text-align: left;
+    }
+
+    table.catalog thead th {
+      position: sticky;
+      top: 0;
+      background: var(--surface-subtle);
+      border-bottom: 1px solid var(--border);
+      padding: 0.65rem 0.85rem;
+      font-size: var(--text-sm);
+      font-weight: 600;
+      color: var(--muted);
+      white-space: nowrap;
+    }
+
+    table.catalog tbody tr {
+      border-bottom: 1px solid var(--border);
+      content-visibility: auto;
+      contain-intrinsic-size: 0 70px;
+      cursor: pointer;
+    }
+
+    table.catalog tbody tr:last-child { border-bottom: 0; }
+    table.catalog tbody tr:hover { background: #F7F6F2; }
+
+    table.catalog td {
+      padding: 0.7rem 0.85rem;
+      vertical-align: top;
+    }
+
+    .row-title {
+      font-weight: 600;
+      color: var(--ink);
+      display: block;
+      margin-bottom: 0.15rem;
+    }
+
+    .row-sub {
+      font-size: var(--text-sm);
+      color: var(--muted);
+      display: block;
+      max-width: 58ch;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .badge {
+      display: inline-block;
+      padding: 0.16rem 0.5rem;
+      border-radius: 999px;
+      font-size: var(--text-sm);
+      font-weight: 600;
+      white-space: nowrap;
+    }
+
+    .badge-verified { background: var(--accent-soft); color: var(--accent); }
+    .badge-lead { background: var(--lead-soft); color: var(--lead); }
+    .badge-flag { background: var(--flag-soft); color: var(--flag); }
+
+    .num { text-align: right; white-space: nowrap; }
+
+    .pager {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-top: 1rem;
+      font-size: var(--text-sm);
+      color: var(--muted);
+    }
+
+    /* Native modal dialog */
+    dialog.inspector {
+      width: min(920px, 94vw);
+      max-height: 88vh;
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 0;
+      background: var(--surface);
+      color: var(--ink);
+      box-shadow: 0 24px 60px rgba(17, 24, 39, 0.22);
+    }
+
+    dialog.inspector::backdrop {
+      background: rgba(17, 24, 39, 0.45);
+      backdrop-filter: blur(2px);
+    }
+
+    .dlg-head {
+      padding: 1.15rem 1.35rem;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-start;
+      gap: 1rem;
+    }
+
+    .dlg-head h2 {
+      margin: 0 0 0.35rem;
+      font-family: var(--font-display);
+      font-size: 1.35rem;
+      line-height: 1.25;
+    }
+
+    .dlg-meta {
+      font-size: var(--text-sm);
+      color: var(--muted);
+      display: flex;
+      gap: 0.85rem;
+      flex-wrap: wrap;
+    }
+
+    .dlg-body {
+      padding: 1.2rem 1.35rem 1.4rem;
+      overflow-y: auto;
+      max-height: calc(88vh - 110px);
+    }
+
+    .dlg-actions {
+      display: flex;
+      gap: 0.6rem;
+      flex-wrap: wrap;
+      margin-bottom: 1rem;
+    }
+
+    .preview-wrap {
+      overflow-x: auto;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      margin-bottom: 1rem;
+    }
+
+    table.preview {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: var(--text-sm);
+    }
+
+    table.preview th, table.preview td {
+      padding: 0.45rem 0.65rem;
+      border-bottom: 1px solid var(--border);
+      white-space: nowrap;
+    }
+
+    table.preview th {
+      background: var(--surface-subtle);
+      font-weight: 600;
+      text-align: left;
+    }
+
+    .cite-box {
+      background: var(--surface-subtle);
+      border-radius: 6px;
+      padding: 0.75rem 0.9rem;
+      font-size: var(--text-sm);
+      color: var(--muted);
+    }
+
+    footer {
+      border-top: 1px solid var(--border);
+      padding: 1.25rem 0 2rem;
+      font-size: var(--text-sm);
+      color: var(--muted);
+    }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <div class="wrap nav-row">
+      <div class="brand">
+        <h1>Australian FOI Data Commons</h1>
+        <span class="brand-tag">Public statistical tables liberated from Commonwealth FOI disclosure logs</span>
+      </div>
+      <div class="kpi-strip" id="kpi-strip">
+        <span>Loading archive…</span>
+      </div>
+    </div>
+  </header>
+
+  <main class="wrap">
+    <div class="intro-bar">
+      <p class="intro-copy">
+        Search clean, machine-readable statistical tables extracted from Australian Government Freedom of Information releases.
+        <strong>Verified</strong> tables passed independent OCR and arithmetic sum checks; <strong>Machine leads</strong> are automated text-layer extractions linked to their source release.
+      </p>
+      <div class="parquet-links">
+        <a class="btn-ghost" href="../data/public/tables.parquet" download>tables.parquet</a>
+        <a class="btn-ghost" href="../data/public/verified_facts.parquet" download>verified_facts.parquet</a>
+        <a class="btn-ghost" href="../data/public/manifest.json" target="_blank" rel="noopener">manifest.json</a>
+      </div>
+    </div>
+
+    <section class="controls" aria-label="Filter FOI tables">
+      <input id="q" class="search-input" type="search" placeholder="Search tables, topics, agencies, or FOI refs (e.g. Medicare, Robodebt, JobSeeker, PFAS, NDIS)…" autocomplete="off" />
+      <select id="agency" class="select-input" aria-label="Filter by agency">
+        <option value="">All Commonwealth agencies</option>
+      </select>
+      <div class="tier-pills" role="group" aria-label="Trust tier">
+        <button class="pill" type="button" data-tier="all" aria-pressed="true">All</button>
+        <button class="pill" type="button" data-tier="verified" aria-pressed="false">Verified only</button>
+        <button class="pill" type="button" data-tier="machine_lead" aria-pressed="false">Machine leads</button>
+      </div>
+      <select id="sort" class="select-input" aria-label="Sort tables">
+        <option value="trust">Verified first</option>
+        <option value="facts">Most facts</option>
+        <option value="date">Newest release</option>
+        <option value="rows">Most rows</option>
+      </select>
+    </section>
+
+    <div class="topics" aria-label="Featured public-interest searches">
+      <span>Featured topics:</span>
+      <button class="topic-chip" type="button" data-q="Medicare">Medicare</button>
+      <button class="topic-chip" type="button" data-q="Aged Care">Aged care</button>
+      <button class="topic-chip" type="button" data-q="JobSeeker">JobSeeker</button>
+      <button class="topic-chip" type="button" data-q="Student">Student assistance</button>
+      <button class="topic-chip" type="button" data-q="Robodebt">Robodebt</button>
+      <button class="topic-chip" type="button" data-q="school">School incomes</button>
+      <button class="topic-chip" type="button" data-q="NDIS">NDIS</button>
+      <button class="topic-chip" type="button" data-q="superannuation">Superannuation</button>
+      <button class="topic-chip" type="button" data-q="PFAS">PFAS</button>
+      <button class="topic-chip" type="button" data-q="housing">Housing</button>
+    </div>
+
+    <div class="status-row">
+      <span id="match-count">Loading…</span>
+      <span>Click any row to inspect preview, citation &amp; CSV download</span>
+    </div>
+
+    <div class="table-wrap" tabindex="0">
+      <table class="catalog">
+        <thead>
+          <tr>
+            <th scope="col">Table &amp; FOI request</th>
+            <th scope="col">Agency</th>
+            <th scope="col">Trust</th>
+            <th scope="col">Released</th>
+            <th scope="col" class="num">Rows × Cols</th>
+            <th scope="col" class="num">Facts</th>
+          </tr>
+        </thead>
+        <tbody id="tbody"></tbody>
+      </table>
+    </div>
+
+    <div class="pager">
+      <button id="prev-btn" class="btn-ghost" type="button">Previous</button>
+      <span id="page-info"></span>
+      <button id="next-btn" class="btn-ghost" type="button">Next</button>
+    </div>
+  </main>
+
+  <dialog id="inspector" class="inspector" aria-labelledby="dlg-title">
+    <div class="dlg-head">
+      <div>
+        <h2 id="dlg-title"></h2>
+        <div class="dlg-meta" id="dlg-meta"></div>
+      </div>
+      <button id="dlg-close" class="btn-ghost" type="button" aria-label="Close">Close</button>
+    </div>
+    <div class="dlg-body">
+      <div class="dlg-actions" id="dlg-actions"></div>
+      <div id="dlg-preview"></div>
+      <div class="cite-box" id="dlg-cite"></div>
+    </div>
+  </dialog>
+
+  <footer class="wrap">
+    <div id="footer-notice">Extracted statistical tables derived from Commonwealth FOI disclosure logs. Original source material &copy; Commonwealth of Australia.</div>
+  </footer>
+
+  <script type="module">
+    const DATA_BASE = window.FOI_DATA_BASE || "../data/public/";
+    const PAGE_SIZE = 50;
+
+    let ALL = [];
+    let FILTERED = [];
+    let page = 0;
+    let activeTier = "all";
+    let MANIFEST = null;
+
+    const $ = (id) => document.getElementById(id);
+    const fmt = (n) => Number(n || 0).toLocaleString("en-AU");
+
+    function esc(s) {
+      return String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+    }
+
+    function tierBadge(t) {
+      if (t.tier === "verified") return `<span class="badge badge-verified">Verified</span>`;
+      if (t.tier === "vision_flagged") return `<span class="badge badge-flag">Vision (flagged)</span>`;
+      return `<span class="badge badge-lead">Machine lead</span>`;
+    }
+
+    function applyFilters() {
+      const q = $("q").value.trim().toLowerCase();
+      const terms = q ? q.split(/\s+/).filter(Boolean) : [];
+      const ag = $("agency").value;
+      const sort = $("sort").value;
+
+      FILTERED = ALL.filter((t) => {
+        if (activeTier !== "all" && t.tier !== activeTier) return false;
+        if (ag && t.agency_slug !== ag) return false;
+        if (terms.length) {
+          const hay = t._hay;
+          for (const term of terms) {
+            if (!hay.includes(term)) return false;
+          }
+        }
+        return true;
+      });
+
+      const tierRank = { verified: 0, vision_flagged: 1, machine_lead: 2 };
+      FILTERED.sort((a, b) => {
+        if (sort === "facts") return (b.facts - a.facts) || (tierRank[a.tier] - tierRank[b.tier]);
+        if (sort === "date") return (b.date || "").localeCompare(a.date || "") || (b.facts - a.facts);
+        if (sort === "rows") return (b.rows - a.rows) || (b.facts - a.facts);
+        return (tierRank[a.tier] - tierRank[b.tier]) || (b.facts - a.facts) || (b.date || "").localeCompare(a.date || "");
+      });
+
+      page = 0;
+      renderTable();
+    }
+
+    function renderTable() {
+      const total = FILTERED.length;
+      const maxPage = Math.max(0, Math.ceil(total / PAGE_SIZE) - 1);
+      page = Math.min(page, maxPage);
+      const start = page * PAGE_SIZE;
+      const slice = FILTERED.slice(start, start + PAGE_SIZE);
+
+      $("match-count").textContent = `Showing ${fmt(total ? start + 1 : 0)}–${fmt(start + slice.length)} of ${fmt(total)} matching tables`;
+      $("page-info").textContent = `Page ${page + 1} of ${maxPage + 1}`;
+      $("prev-btn").disabled = page <= 0;
+      $("next-btn").disabled = page >= maxPage;
+
+      const html = slice.map((t, i) => `
+        <tr data-idx="${start + i}">
+          <td>
+            <span class="row-title">${esc(t.title)}</span>
+            <span class="row-sub">${esc(t.ref ? t.ref + " · " : "")}${esc(t.request || t.units || "")}</span>
+          </td>
+          <td>${esc(t.agency)}</td>
+          <td>${tierBadge(t)}</td>
+          <td style="white-space:nowrap">${esc(t.date || "—")}</td>
+          <td class="num">${fmt(t.rows)} × ${fmt(t.cols)}</td>
+          <td class="num">${fmt(t.facts)}</td>
+        </tr>
+      `).join("");
+
+      $("tbody").innerHTML = html || `<tr><td colspan="6" style="padding:2rem;text-align:center;color:var(--muted)">No matching tables found. Try clearing a filter or switching to All.</td></tr>`;
+    }
+
+    function openInspector(t) {
+      $("dlg-title").textContent = t.title;
+      $("dlg-meta").innerHTML = `
+        <span>${tierBadge(t)}</span>
+        <span><strong>Agency:</strong> ${esc(t.agency)}</span>
+        ${t.ref ? `<span><strong>FOI ref:</strong> ${esc(t.ref)}</span>` : ""}
+        ${t.date ? `<span><strong>Released:</strong> ${esc(t.date)}</span>` : ""}
+        ${t.pages ? `<span><strong>Pages:</strong> ${esc(t.pages)}</span>` : ""}
+        ${t.units ? `<span><strong>Units:</strong> ${esc(t.units)}</span>` : ""}
+      `;
+
+      const actions = [];
+      if (t.csv) {
+        actions.push(`<a class="btn-primary" href="${esc(DATA_BASE + t.csv)}" download="${esc(t.id)}.csv">Download clean CSV</a>`);
+      }
+      if (t.doc_url) {
+        actions.push(`<a class="btn-ghost" href="${esc(t.doc_url)}" target="_blank" rel="noopener">Open original agency release ↗</a>`);
+      }
+      actions.push(`<button id="copy-cite-btn" class="btn-ghost" type="button">Copy citation</button>`);
+      $("dlg-actions").innerHTML = actions.join("");
+
+      if (t.preview_cols && t.preview_cols.length) {
+        const thead = `<tr>${t.preview_cols.map((c) => `<th scope="col">${esc(c)}</th>`).join("")}</tr>`;
+        const tbody = (t.preview_rows || []).map((r) => `<tr>${r.map((v) => `<td>${esc(v)}</td>`).join("")}</tr>`).join("");
+        $("dlg-preview").innerHTML = `
+          <div class="preview-wrap" tabindex="0">
+            <table class="preview">
+              <thead>${thead}</thead>
+              <tbody>${tbody}</tbody>
+            </table>
+          </div>
+          <p style="margin:0 0 0.9rem;font-size:var(--text-sm);color:var(--muted)">Showing first ${t.preview_rows.length} of ${fmt(t.rows)} rows.</p>
+        `;
+      } else {
+        $("dlg-preview").innerHTML = `
+          <p style="margin:0 0 1rem;font-size:var(--text-sm);color:var(--muted)">
+            Machine-extracted text-layer lead (${fmt(t.rows)} rows × ${fmt(t.cols)} columns, ${fmt(t.facts)} facts).
+            Download <code>tables.parquet</code> or verify directly against the linked agency release.
+          </p>
+        `;
+      }
+
+      const cite = `${t.agency}${t.ref ? ` (${t.ref})` : ""}${t.date ? `, released ${t.date}` : ""}. "${t.title}". Extracted via Australian FOI Data Commons. Source © Commonwealth of Australia.${t.doc_url ? ` ${t.doc_url}` : ""}`;
+      $("dlg-cite").innerHTML = `<strong>Suggested citation &amp; attribution:</strong><br/>${esc(cite)}`;
+      $("copy-cite-btn")?.addEventListener("click", async (ev) => {
+        try {
+          await navigator.clipboard.writeText(cite);
+          ev.target.textContent = "Citation copied";
+        } catch {
+          ev.target.textContent = "Copy failed";
+        }
+      });
+
+      $("inspector").showModal();
+    }
+
+    async function init() {
+      const res = await fetch(DATA_BASE + "explorer_index.json");
+      if (!res.ok) throw new Error(`HTTP ${res.status} loading explorer_index.json`);
+      const data = await res.json();
+      MANIFEST = data.manifest;
+      const tot = MANIFEST.totals;
+
+      $("kpi-strip").innerHTML = `
+        <span><strong>${fmt(tot.agencies_with_tables)}</strong> agencies</span>
+        <span><strong>${fmt(tot.explorer_verified_tables)}</strong> verified tables</span>
+        <span><strong>${fmt(tot.facts_total)}</strong> extracted facts</span>
+        <span><strong>${fmt(tot.foi_requests)}</strong> FOI requests</span>
+      `;
+      if (MANIFEST.attribution) $("footer-notice").textContent = MANIFEST.attribution;
+
+      const agSel = $("agency");
+      for (const a of data.agencies) {
+        const opt = document.createElement("option");
+        opt.value = a.slug;
+        opt.textContent = `${a.agency} (${fmt(a.verified_tables)} verified / ${fmt(a.total_tables)} total)`;
+        agSel.appendChild(opt);
+      }
+
+      ALL = data.tables.map((t) => ({
+        ...t,
+        _hay: `${t.title} ${t.request} ${t.agency} ${t.ref} ${t.units} ${t.id}`.toLowerCase(),
+      }));
+
+      applyFilters();
+    }
+
+    $("q").addEventListener("input", applyFilters);
+    $("agency").addEventListener("change", applyFilters);
+    $("sort").addEventListener("change", applyFilters);
+    document.querySelectorAll(".pill").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        activeTier = btn.dataset.tier;
+        document.querySelectorAll(".pill").forEach((b) => b.setAttribute("aria-pressed", String(b === btn)));
+        applyFilters();
+      });
+    });
+    document.querySelectorAll(".topic-chip").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        $("q").value = btn.dataset.q;
+        applyFilters();
+      });
+    });
+    $("prev-btn").addEventListener("click", () => { page = Math.max(0, page - 1); renderTable(); window.scrollTo({ top: 0, behavior: "smooth" }); });
+    $("next-btn").addEventListener("click", () => { page += 1; renderTable(); window.scrollTo({ top: 0, behavior: "smooth" }); });
+    $("tbody").addEventListener("click", (ev) => {
+      const tr = ev.target.closest("tr[data-idx]");
+      if (tr) openInspector(FILTERED[Number(tr.dataset.idx)]);
+    });
+    $("dlg-close").addEventListener("click", () => $("inspector").close());
+    $("inspector").addEventListener("click", (ev) => { if (ev.target === $("inspector")) $("inspector").close(); });
+
+    init().catch((err) => {
+      $("match-count").textContent = `Could not load explorer_index.json (${err.message}). Run: python scripts/export_public_data.py and serve repo root via HTTP.`;
+    });
+  </script>
+</body>
+</html>

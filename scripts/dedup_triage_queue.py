@@ -52,8 +52,32 @@ def rel_path(p: str, root: Path = ROOT) -> str:
     return s
 
 
+def load_canonical_agencies(data_dir: Path) -> tuple[dict[str, str], dict[str, str]]:
+    """Map log_slug -> canonical agency_slug, and agency_slug -> agency name."""
+    log_to_agency: dict[str, str] = {}
+    agency_names: dict[str, str] = {}
+    cat_dir = data_dir / "catalogue"
+    logs_p = cat_dir / "logs.csv"
+    ag_p = cat_dir / "agencies.csv"
+    if ag_p.exists():
+        with ag_p.open("r", encoding="utf-8", errors="replace", newline="") as fh:
+            for row in csv.DictReader(fh):
+                slug = (row.get("agency_slug") or "").strip()
+                name = (row.get("agency") or "").strip()
+                if slug:
+                    agency_names[slug] = name or slug
+    if logs_p.exists():
+        with logs_p.open("r", encoding="utf-8", errors="replace", newline="") as fh:
+            for row in csv.DictReader(fh):
+                ls = (row.get("log_slug") or "").strip()
+                ag = (row.get("agency_slug") or "").strip()
+                if ls and ag:
+                    log_to_agency[ls] = ag
+    return log_to_agency, agency_names
+
+
 def load_doc_sources(path: Path) -> tuple[dict[str, dict[str, str]], dict[str, str]]:
-    """Return (norm_full_or_rel_path -> {doc_id, local_path, source}, norm_rel -> exact local_path)."""
+    """Return (norm_full_or_rel_path -> {doc_id, local_path, log_slug}, norm_rel -> exact local_path)."""
     by_norm: dict[str, dict[str, str]] = {}
     exact_rel: dict[str, str] = {}
     if not path.exists():
@@ -62,10 +86,10 @@ def load_doc_sources(path: Path) -> tuple[dict[str, dict[str, str]], dict[str, s
         for row in csv.DictReader(fh):
             lp = (row.get("local_path") or "").replace("\\", "/").strip()
             did = (row.get("doc_id") or "").strip()
-            src = (row.get("source") or "").strip()
+            ls = (row.get("log_slug") or row.get("source") or "").strip()
             if not lp or not did:
                 continue
-            rec = {"doc_id": did, "local_path": lp, "source": src}
+            rec = {"doc_id": did, "local_path": lp, "log_slug": ls}
             n_rel = lp.lower()
             n_abs = norm_path(str(ROOT / lp))
             by_norm[n_rel] = rec
@@ -213,7 +237,11 @@ def deduplicate_records(
     manifest_ids: dict[str, str],
     existing_vision: set[tuple[str, int]],
     hash_missing: bool = False,
+    log_to_agency: dict[str, str] | None = None,
+    agency_names: dict[str, str] | None = None,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    log_to_agency = log_to_agency or {}
+    agency_names = agency_names or {}
     enriched: list[dict[str, Any]] = []
     for r in raw_items:
         f_orig = (r.get("file") or "").replace("\\", "/").strip()
@@ -227,15 +255,22 @@ def deduplicate_records(
             canon_abs = (ROOT / canon_rel).as_posix()
             did = ds["doc_id"]
             in_cat = True
+            log_slug = ds.get("log_slug") or r.get("source", "")
         else:
             canon_rel = rp
             canon_abs = f_orig
             did = manifest_ids.get(rp.lower()) or manifest_ids.get(norm_path(f_orig)) or ""
             in_cat = False
+            log_slug = r.get("source", "")
+        ag_slug = log_to_agency.get(log_slug, log_slug)
+        ag_name = agency_names.get(ag_slug, ag_slug)
         enriched.append({
             "file": canon_abs,
             "rel_path": canon_rel,
             "source": r.get("source", ""),
+            "log_slug": log_slug,
+            "canonical_agency_slug": ag_slug,
+            "canonical_agency": ag_name,
             "reference": r.get("reference", ""),
             "title": r.get("title", ""),
             "page": pg,
@@ -283,6 +318,9 @@ def deduplicate_records(
             "rel_path": canon["rel_path"],
             "in_catalogue": canon["in_catalogue"],
             "source": canon["source"],
+            "log_slug": canon["log_slug"],
+            "canonical_agency_slug": canon["canonical_agency_slug"],
+            "canonical_agency": canon["canonical_agency"],
             "reference": canon["reference"],
             "title": canon["title"],
             "page": canon["page"],
@@ -293,9 +331,10 @@ def deduplicate_records(
             "aliases": aliases,
         })
 
-    dedup_all.sort(key=lambda r: (r["source"], r["rel_path"], r["page"]))
+    dedup_all.sort(key=lambda r: (r["canonical_agency_slug"], r["rel_path"], r["page"]))
 
     by_source = Counter(r["source"] for r in dedup_all)
+    by_agency = Counter(r["canonical_agency_slug"] for r in dedup_all)
     bands = {
         "p_stats_ge_0.50": sum(1 for r in dedup_all if r["p_stats"] >= 0.50),
         "p_stats_ge_0.70": sum(1 for r in dedup_all if r["p_stats"] >= 0.70),
@@ -314,6 +353,7 @@ def deduplicate_records(
         "in_catalogue_count": sum(1 for r in dedup_all if r["in_catalogue"]),
         "missing_page_sha256": sum(1 for r in dedup_all if not r["page_sha256"]),
         "score_bands": bands,
+        "by_canonical_agency": dict(by_agency.most_common()),
         "by_source": dict(by_source.most_common()),
     }
     return dedup_all, summary
@@ -332,6 +372,7 @@ def main(argv: list[str] | None = None) -> int:
     raw_items = json.loads(raw_path.read_text(encoding="utf-8"))
     scores_meta = load_scores_sha(scores_path)
     doc_sources, _ = load_doc_sources(args.doc_sources)
+    log_to_agency, agency_names = load_canonical_agencies(DATA)
     manifest_ids = load_manifest_doc_ids(DATA)
     existing_vision = load_existing_vision_pages(args.vision_dir, doc_sources, manifest_ids)
 
@@ -342,6 +383,8 @@ def main(argv: list[str] | None = None) -> int:
         manifest_ids=manifest_ids,
         existing_vision=existing_vision,
         hash_missing=not args.no_hash_missing,
+        log_to_agency=log_to_agency,
+        agency_names=agency_names,
     )
 
     out_queue = args.triage_dir / "to_transcribe_dedup.json"

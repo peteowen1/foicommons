@@ -464,7 +464,11 @@ def main(argv: list[str] | None = None) -> int:
     eligible = [
         r for r in queue
         if float(r.get("p_stats") or 0.0) >= args.min_p_stats
-        and (sources is None or (r.get("source") or "").lower() in sources)
+        and (
+            sources is None
+            or (r.get("source") or "").lower() in sources
+            or (r.get("canonical_agency_slug") or "").lower() in sources
+        )
         and r.get("dedup_key") not in done
         and Path(r["file"]).exists()
     ]
