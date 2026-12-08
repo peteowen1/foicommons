@@ -270,18 +270,18 @@ def serialize_table_artifacts(
     return csv_path, meta_path
 
 
-_OCR_LOCAL = threading.local()
+_OCR_ENGINE: Any = None
+_OCR_LOCK = threading.Lock()
 _CLIENT_LOCAL = threading.local()
 _PDFIUM_LOCK = threading.Lock()
 
 
 def _get_ocr():
-    eng = getattr(_OCR_LOCAL, "engine", None)
-    if eng is None:
+    global _OCR_ENGINE
+    if _OCR_ENGINE is None:
         from rapidocr_onnxruntime import RapidOCR
-        eng = RapidOCR()
-        _OCR_LOCAL.engine = eng
-    return eng
+        _OCR_ENGINE = RapidOCR()
+    return _OCR_ENGINE
 
 
 def _get_client(api_key: str | None = None):
@@ -345,15 +345,18 @@ def render_page_and_ocr(
     ocr_res: list[Any] = []
     if run_ocr and ocr_json_path is not None:
         if im_ocr is not None:
-            ocr = _get_ocr()
-            res, _ = ocr(im_ocr)
-            res = res or []
-            if _is_sideways(res):
-                rotated = True
-                im_rot = im_ocr.rotate(-90, expand=True)
-                res2, _ = ocr(im_rot)
-                if res2 and len(res2) >= len(res):
-                    res = res2
+            # Serialize ONNX RapidOCR through one shared model (~0.25s/pg) so high
+            # API concurrency (--workers 16-24 for Flex) never spawns 24x RAM/CPU pools
+            with _OCR_LOCK:
+                ocr = _get_ocr()
+                res, _ = ocr(im_ocr)
+                res = res or []
+                if _is_sideways(res):
+                    rotated = True
+                    im_rot = im_ocr.rotate(-90, expand=True)
+                    res2, _ = ocr(im_rot)
+                    if res2 and len(res2) >= len(res):
+                        res = res2
             ocr_res = res
             ocr_json_path.parent.mkdir(parents=True, exist_ok=True)
             ocr_json_path.write_text(json.dumps(res), encoding="utf-8")
