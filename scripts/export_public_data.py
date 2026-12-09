@@ -35,20 +35,35 @@ ATTRIBUTION_NOTICE = (
 )
 
 
-def read_preview(csv_rel: str, max_rows: int = 8) -> tuple[list[str], list[list[str]]]:
+def read_preview(
+    csv_rel: str,
+    max_rows: int = 8,
+    max_cols: int = 20,
+    max_cell_chars: int = 80,
+) -> tuple[list[str], list[list[str]]]:
     p = ROOT / csv_rel
     if not p.exists():
         return [], []
+    def _clip(s: str) -> str:
+        s = " ".join(s.split())
+        return (s[: max_cell_chars - 1] + "…") if len(s) > max_cell_chars else s
     try:
         with p.open("r", encoding="utf-8", errors="replace", newline="") as fh:
             reader = csv.reader(fh)
-            header = next(reader, [])
+            raw_header = next(reader, [])
+            if not raw_header:
+                return [], []
+            header = [_clip(c) or f"col_{i+1}" for i, c in enumerate(raw_header[:max_cols])]
             rows = []
-            for i, row in enumerate(reader):
-                if i >= max_rows:
+            for row in reader:
+                if len(rows) >= max_rows:
                     break
-                rows.append(row[: len(header)])
-            return header, rows
+                clipped = [_clip(v) for v in row[: len(header)]]
+                if len(clipped) < len(header):
+                    clipped.extend([""] * (len(header) - len(clipped)))
+                if any(clipped):
+                    rows.append(clipped)
+            return (header, rows) if rows else ([], [])
     except Exception:
         return [], []
 
@@ -216,7 +231,7 @@ def export_public(db_path: Path, out_dir: Path, max_machine_tables: int = 6000) 
             if is_verified:
                 st["verified_tables"] += 1
 
-            # Copy clean CSV for every vision table and extract inline preview for verified tables
+            # Copy clean CSV for every vision table and extract inline preview for ALL tiers
             dl_rel = None
             prev_cols: list[str] = []
             prev_rows: list[list[str]] = []
@@ -227,7 +242,9 @@ def export_public(db_path: Path, out_dir: Path, max_machine_tables: int = 6000) 
                     dst = csv_out / f"{rec['table_id']}.csv"
                     shutil.copy2(src_csv, dst)
                     dl_rel = f"verified_csv/{rec['table_id']}.csv"
-                    prev_cols, prev_rows = read_preview(csv_rel, max_rows=6)
+                    prev_cols, prev_rows = read_preview(csv_rel, max_rows=6, max_cols=18, max_cell_chars=80)
+            elif csv_rel:
+                prev_cols, prev_rows = read_preview(csv_rel, max_rows=5, max_cols=10, max_cell_chars=55)
 
             display_title = (rec["title"] or "").strip() or (rec["caption"] or "").strip() or (rec["request_title"] or "").strip() or rec["table_id"]
             catalog.append({
