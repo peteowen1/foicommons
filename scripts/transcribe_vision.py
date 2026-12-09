@@ -444,6 +444,9 @@ def call_gemini_extract(
             # Stop immediately on billing / quota depletion (HTTP 402) without wasting retries
             if "402" in msg or "payment_required" in msg or "prepayment credits are depleted" in msg:
                 raise RuntimeError(f"BILLING_402: {exc}") from exc
+            # Do not retry deterministic safety/recitation HTTP 400 blocks (wastes 5x API calls & ~60s)
+            if "recitation" in msg or "prohibited_content" in msg:
+                return PageExtraction(page_status="redacted_or_unreadable", skip_reason="gemini_recitation_block"), 0, 0
             if attempt + 1 < max_retries:
                 time.sleep(min(2.0 * (2**attempt), 30.0))
     raise RuntimeError(f"Gemini extraction failed after {max_retries} attempts: {last_err}") from last_err
