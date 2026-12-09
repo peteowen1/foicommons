@@ -16,12 +16,96 @@ from __future__ import annotations
 import argparse
 import csv
 import json
+import re
 import shutil
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
 import duckdb
+
+GENERIC_TITLE_RE = re.compile(
+    r"^(?:continued\b|table\s*\d+\s*\(?continued|appendix\s+[a-z0-9]+$|"
+    r"geographical\s+data$|summary\s+table$|sheet\s*\d+$|document\s*\d+$|"
+    r"attachment\s+[a-z0-9]+$)",
+    re.I,
+)
+
+
+def human_title(title: str, caption: str, request_title: str, table_id: str) -> str:
+    base = (title or "").strip() or (caption or "").strip()
+    req = (request_title or "").strip()
+    if not base:
+        return (req or table_id)[:240]
+    if req and GENERIC_TITLE_RE.search(base):
+        short_req = req[:95].rstrip(" .:-")
+        if short_req.lower() not in base.lower():
+            return f"{short_req} — {base}"[:240]
+    return base[:240]
+
+
+FEATURED_SPECS = [
+    (
+        "Large Consultancy Firms - Total Contracts",
+        "Finance FOI 25-26-147",
+        "The $1.86B Big-9 consultancy rebound (88% not flagged as consultancy)",
+        "11-year internal Finance panel tracking Deloitte, EY, KPMG, PwC, Scyne, Accenture, McKinsey, BCG & Nous (2014-15 to 2024-25).",
+    ),
+    (
+        "Large Consultancy Firms - Contracts Flagged as Consultancy",
+        "Finance FOI 25-26-147",
+        "Only 12.3% of Big-9 contracts are flagged as 'Consultancy'",
+        "Compares formal consultancy-flagged spend ($228.9M in 2024-25) against total Commonwealth contracts ($1,858.4M).",
+    ),
+    (
+        "Top 20 agencies by charges collected in 2024-25",
+        "APSC LEX 1720",
+        "Which Commonwealth agencies bill citizens the most for FOI",
+        "DCCEEW billed charges on 35.7% of FOI requests ($40,485 notified / $19,382 collected), ahead of Health and Agriculture.",
+    ),
+    (
+        "Use of exemptions in agency FOI decisions in 2024-25",
+        "APSC LEX 1720",
+        "How departments use FOI secrecy exemptions",
+        "Breakdown of national security (s 33), Cabinet (s 34), law enforcement (s 37), legal privilege (s 42), and statutory secrecy claims.",
+    ),
+    (
+        "MEDICARE BENEFITS SCHEDULE (MBS) Fee Comparison",
+        "DVA FOI 68773",
+        "DVA pays GPs 115% and psychiatrists 145% of Medicare fees",
+        "Direct comparison of Department of Veterans' Affairs medical provider fee schedules against standard Medicare Benefits Schedule rates.",
+    ),
+    (
+        "KNIFE OR SHARP INST",
+        "AFP LEX 4660",
+        "ACT Policing knife & sharp-instrument offence locations",
+        "Breakdown of reported offence locations across Canberra released under ACT Policing FOI LEX 4660.",
+    ),
+    (
+        "Numeracy test results by attempt number and year",
+        "Education FOI",
+        "Teacher LANTITE numeracy test results by attempt (2018-2022)",
+        "450 verified facts breaking down initial-teacher-education numeracy pass counts across attempt numbers and years.",
+    ),
+    (
+        "COVID-19 associated deaths by jurisdiction and age group",
+        "Health FOI 3596",
+        "COVID-19 associated deaths by state and age group",
+        "234 verified facts released under Health FOI 3596 detailing age-group and jurisdiction mortality breakdowns.",
+    ),
+    (
+        "Adjusted Summary Table - 2010 Budget",
+        "Treasury FOI",
+        "Treasury modelling of Superannuation Guarantee increase on national savings",
+        "Internal Treasury projections of superannuation funds under management and private vs public savings impacts.",
+    ),
+    (
+        "ABSTUDY (Living Allowance), Austudy and Youth Allowance",
+        "DSS LEX 55799",
+        "Current vs suspended student payment recipients (Youth Allowance, Austudy, ABSTUDY)",
+        "Detailed demographic and payment-suspension breakdown released by the Department of Social Services.",
+    ),
+]
 
 ROOT = Path("C:/dev/foicommons")
 DATA = ROOT / "data"
@@ -246,7 +330,7 @@ def export_public(db_path: Path, out_dir: Path, max_machine_tables: int = 6000) 
             elif csv_rel:
                 prev_cols, prev_rows = read_preview(csv_rel, max_rows=5, max_cols=10, max_cell_chars=55)
 
-            display_title = (rec["title"] or "").strip() or (rec["caption"] or "").strip() or (rec["request_title"] or "").strip() or rec["table_id"]
+            display_title = human_title(rec["title"], rec["caption"], rec["request_title"], rec["table_id"])
             catalog.append({
                 "id": rec["table_id"],
                 "tier": tier,
@@ -302,9 +386,31 @@ def export_public(db_path: Path, out_dir: Path, max_machine_tables: int = 6000) 
         ],
     }
 
+    # Pick verified featured tables dynamically by title match (1 per curated story card)
+    featured: list[dict[str, Any]] = []
+    used_ids: set[str] = set()
+    verified_only = [t for t in catalog if t["tier"] == "verified"]
+    for needle, tag, headline, blurb in FEATURED_SPECS:
+        nl = needle.lower()
+        hit = next((t for t in verified_only if nl in (t["title"] or "").lower() and t["id"] not in used_ids), None)
+        if hit:
+            used_ids.add(hit["id"])
+            featured.append({
+                "id": hit["id"],
+                "tag": tag,
+                "headline": headline,
+                "blurb": blurb,
+                "agency": hit["agency"],
+                "date": hit["date"],
+                "rows": hit["rows"],
+                "cols": hit["cols"],
+                "facts": hit["facts"],
+            })
+
     explorer = {
         "manifest": manifest,
         "agencies": agencies_list,
+        "featured": featured,
         "tables": catalog,
     }
     (out_dir / "manifest.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
