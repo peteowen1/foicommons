@@ -55,10 +55,11 @@ DEFAULT_OUT_DIR = DATA / "extract" / "vision"
 # Official USD per 1M tokens (Standard tier) from Gemini Developer API Pricing (Dec 2026).
 # Flex / Batch inference is 50% of Standard.
 MODEL_PRICING_PER_M: dict[str, tuple[float, float]] = {
-    "gemini-4-hydrogen": (1.50, 7.50),
-    "gemini-4-argon": (1.50, 7.50),
-    "gemini-4-neon": (2.50, 15.00),
-    "gemini-3.8-flash": (0.75, 3.75),
+    "gemini-4-carbon": (4.00, 20.00),
+    "gemini-4-argon": (4.00, 20.00),
+    "gemini-4-neon": (3.00, 15.00),
+    "gemini-4-hydrogen": (1.50, 7.50),       # cheapest Gemini 4 ($0.75/$3.75 on flex)
+    "gemini-3.8-flash": (0.75, 3.75),        # promo through 2026-12-31 ($0.375/$1.875 on flex; $1.50/$7.50 Jan 1)
     "gemini-3.6-flash": (0.75, 3.75),        # promo through 2026-12-31 ($0.375/$1.875 on flex)
     "gemini-3.5-flash-lite": (0.30, 2.50),   # $0.15/$1.25 on flex
 }
@@ -494,7 +495,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--limit", type=int, default=0, help="Max NEW pages to process in this run (0 = unlimited)")
     ap.add_argument("--workers", type=int, default=8, help="Concurrent API workers (default 8)")
     ap.add_argument("--model", default="gemini-3.5-flash-lite", help="Pass-1 Gemini model ID (default gemini-3.5-flash-lite)")
-    ap.add_argument("--repair-model", default="gemini-3.6-flash", help="Escalation model when OCR/sum check fails (default gemini-3.6-flash)")
+    ap.add_argument("--repair-model", default="gemini-3.8-flash", help="Escalation model when OCR/sum check fails (default gemini-3.8-flash)")
     ap.add_argument("--service-tier", default="flex", choices=["flex", "standard"], help="Gemini inference tier (default flex = 50%% off)")
     ap.add_argument("--thinking-level", default="minimal", choices=["minimal", "low", "medium", "high"], help="Pass-1 thinking level (default minimal)")
     ap.add_argument("--repair-thinking-level", default="low", choices=["minimal", "low", "medium", "high"], help="Repair thinking level (default low)")
