@@ -281,7 +281,8 @@ def _get_ocr():
     global _OCR_ENGINE
     if _OCR_ENGINE is None:
         from rapidocr_onnxruntime import RapidOCR
-        _OCR_ENGINE = RapidOCR()
+        # Cap ONNX thread pool so background runs never starve the host laptop or local CI runner
+        _OCR_ENGINE = RapidOCR(intra_op_num_threads=2, inter_op_num_threads=1)
     return _OCR_ENGINE
 
 
