@@ -44,7 +44,9 @@ def collect_files(public_dir: Path, include_csvs: bool = True) -> list[tuple[Pat
     files: list[tuple[Path, str]] = []
     for name in (
         "manifest.json",
+        "catalog_slim.json",
         "explorer_index.json",
+        "quality_audit.json",
         "oaic_scorecard.json",
         "oaic_scorecard.parquet",
         "agencies.parquet",
@@ -60,6 +62,10 @@ def collect_files(public_dir: Path, include_csvs: bool = True) -> list[tuple[Pat
         if csv_dir.exists():
             for p in sorted(csv_dir.glob("*.csv")):
                 files.append((p, f"verified_csv/{p.name}"))
+        ds_dir = public_dir / "datasets"
+        if ds_dir.exists():
+            for p in sorted(ds_dir.glob("*.json")):
+                files.append((p, f"datasets/{p.name}"))
     return files
 
 

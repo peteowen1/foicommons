@@ -1,28 +1,51 @@
 #!/usr/bin/env python3
-"""Export rights-compliant public Parquet + instant-search explorer JSON from catalogue.duckdb.
+"""v2 Public Exporter for Australian FOI Data Commons.
 
-Never republishes raw PDFs (per docs/rights.md). Exports only extracted tabular statistics,
-catalogue metadata, source URLs, FOI references, and `© Commonwealth of Australia` attribution.
-
-Outputs under `data/public/` (or `--out-dir`):
-  - `agencies.parquet`, `requests.parquet`, `tables.parquet`, `verified_facts.parquet`
-  - `explorer_index.json` (agencies summary, featured datasets, searchable table catalog)
-  - `verified_csv/<table_id>.csv` (1-click clean CSV downloads for every Verified table)
-  - `manifest.json` (totals, trust-tier breakdown, rights & attribution notice)
+Optimal architecture:
+  - Strictly Verified-only public catalog (retires raw pdfplumber `Machine leads` and
+    failed `vision_flagged` tables from the web explorer; bulk Parquet keeps provenance).
+  - Multi-page table stitcher: merges contiguous verified continuation pages from the
+    same document sharing schema & base title stem into ONE clean logical dataset.
+  - Deterministic Quality Gate: quarantines any table with blank/synthetic headers
+    (`col_1`, `col_2`...), pipe-dumped titles, Excel letter bars (`A|B|C|D`), or
+    non-year numeric data rows promoted to column headers.
+  - Slim Catalog + Lazy Per-Dataset JSON/CSV:
+      * `catalog_slim.json` (<150 KB gzipped — instant mobile load, zero inline rows)
+      * `datasets/<dataset_id>.json` (full stitched table fetched lazily on click)
+      * `verified_csv/<dataset_id>.csv` (1-click clean stitched CSV download)
+      * `quality_audit.json` (transparent audit log of every quarantined table)
+      * `manifest.json`, `explorer_index.json` (compat), `*.parquet`
 """
 
 from __future__ import annotations
 
 import argparse
+import collections
 import csv
+import hashlib
 import json
 import re
-import shutil
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
 import duckdb
+
+ROOT = Path("C:/dev/foicommons")
+DATA = ROOT / "data"
+DEFAULT_DB = DATA / "catalogue" / "catalogue.duckdb"
+DEFAULT_OUT = DATA / "public"
+
+ATTRIBUTION_NOTICE = (
+    "Verified statistical datasets derived from Australian Commonwealth Freedom of Information "
+    "(FOI) disclosure logs. Original source material © Commonwealth of Australia. "
+    "Every dataset passed independent OCR/text and arithmetic checks; always verify against the linked agency release."
+)
+
+YEAR_HDR_RE = re.compile(r"^(?:fy\s*)?(?:19\d{2}|20\d{2})(?:[-/–]\d{2,4})?$", re.I)
+NUM_HDR_RE = re.compile(r"^-?\d[\d,\.%]*$")
+SYNTH_HDR_RE = re.compile(r"^(?:col_\d+|column_\d+|unnamed.*|)$", re.I)
+EXCEL_LETTERS = [chr(c) for c in range(ord("A"), ord("Z") + 1)]
 
 GENERIC_TITLE_RE = re.compile(
     r"^(?:continued\b|table\s*\d+\s*\(?continued|appendix\s+[a-z0-9]+$|"
@@ -31,18 +54,10 @@ GENERIC_TITLE_RE = re.compile(
     re.I,
 )
 
-
-def human_title(title: str, caption: str, request_title: str, table_id: str) -> str:
-    base = (title or "").strip() or (caption or "").strip()
-    req = (request_title or "").strip()
-    if not base:
-        return (req or table_id)[:240]
-    if req and GENERIC_TITLE_RE.search(base):
-        short_req = req[:95].rstrip(" .:-")
-        if short_req.lower() not in base.lower():
-            return f"{short_req} — {base}"[:240]
-    return base[:240]
-
+CONT_STRIP_RE = re.compile(
+    r"(?:\s*[\(\[]?\s*(?:\bcontinued(?:\s+from\s+previous\s+page)?\b|\bcont\.|\bpage\s*\d+\b|\bp\.\s*\d+\b)\s*[\)\]]?\s*)+",
+    re.I,
+)
 
 FEATURED_SPECS = [
     (
@@ -103,59 +118,219 @@ FEATURED_SPECS = [
         "ABSTUDY (Living Allowance), Austudy and Youth Allowance",
         "DSS LEX 55799",
         "Current vs suspended student payment recipients (Youth Allowance, Austudy, ABSTUDY)",
-        "Detailed demographic and payment-suspension breakdown released by the Department of Social Services.",
+        "Stitched multi-page demographic and payment-suspension breakdown released by the Department of Social Services.",
     ),
 ]
 
-ROOT = Path("C:/dev/foicommons")
-DATA = ROOT / "data"
-DEFAULT_DB = DATA / "catalogue" / "catalogue.duckdb"
-DEFAULT_OUT = DATA / "public"
 
-ATTRIBUTION_NOTICE = (
-    "Extracted statistical tables derived from Commonwealth Freedom of Information (FOI) "
-    "disclosure logs. Original source material © Commonwealth of Australia. "
-    "Always verify against the linked agency disclosure log release."
-)
+def parse_page_numbers(pages_str: str | None) -> list[int]:
+    nums = [int(m) for m in re.findall(r"\d+", str(pages_str or ""))]
+    return sorted(set(nums))
 
 
-def read_preview(
-    csv_rel: str,
-    max_rows: int = 8,
-    max_cols: int = 20,
-    max_cell_chars: int = 80,
-) -> tuple[list[str], list[list[str]]]:
-    p = ROOT / csv_rel
-    if not p.exists():
+def format_page_range(pages: list[int]) -> str:
+    if not pages:
+        return ""
+    s = sorted(set(pages))
+    if len(s) == 1:
+        return str(s[0])
+    if s[-1] - s[0] == len(s) - 1:
+        return f"{s[0]}–{s[-1]}"
+    if len(s) <= 4:
+        return ", ".join(str(x) for x in s)
+    return f"{s[0]}–{s[-1]} ({len(s)} pp.)"
+
+
+def clean_title_stem(title: str) -> str:
+    """Normalize a table title for continuation grouping while preserving distinct sub-tables."""
+    t = CONT_STRIP_RE.sub(" ", (title or "").strip())
+    t = re.sub(r"^continued\s+from\s+previous\s+page\s*[:\-]*", "", t, flags=re.I)
+    t = re.sub(r"\s+", " ", t).strip(" -:")
+    return t
+
+
+def human_title(title: str, caption: str, request_title: str, table_id: str) -> str:
+    raw_base = (title or "").strip() or (caption or "").strip()
+    base = clean_title_stem(raw_base) or raw_base
+    req = (request_title or "").strip()
+    if not base or base.count("|") >= 2:
+        return (req or table_id)[:240]
+    if req and GENERIC_TITLE_RE.search(base):
+        short_req = req[:95].rstrip(" .:-")
+        if short_req.lower() not in base.lower():
+            return f"{short_req} — {base}"[:240]
+    return base[:240]
+
+
+def read_full_csv(csv_path: Path) -> tuple[list[str], list[list[str]]]:
+    if not csv_path.exists():
         return [], []
-    def _clip(s: str) -> str:
-        s = " ".join(s.split())
-        return (s[: max_cell_chars - 1] + "…") if len(s) > max_cell_chars else s
     try:
-        with p.open("r", encoding="utf-8", errors="replace", newline="") as fh:
+        with csv_path.open("r", encoding="utf-8", errors="replace", newline="") as fh:
             reader = csv.reader(fh)
-            raw_header = next(reader, [])
-            if not raw_header:
+            header = [c.strip() for c in next(reader, [])]
+            if not header:
                 return [], []
-            header = [_clip(c) or f"col_{i+1}" for i, c in enumerate(raw_header[:max_cols])]
-            rows = []
-            for row in reader:
-                if len(rows) >= max_rows:
-                    break
-                clipped = [_clip(v) for v in row[: len(header)]]
-                if len(clipped) < len(header):
-                    clipped.extend([""] * (len(header) - len(clipped)))
-                if any(clipped):
-                    rows.append(clipped)
-            return (header, rows) if rows else ([], [])
+            rows: list[list[str]] = []
+            for r in reader:
+                padded = [v.strip() for v in r[: len(header)]]
+                if len(padded) < len(header):
+                    padded.extend([""] * (len(header) - len(padded)))
+                if any(padded):
+                    rows.append(padded)
+            return header, rows
     except Exception:
         return [], []
 
 
-def export_public(db_path: Path, out_dir: Path, max_machine_tables: int = 6000) -> dict[str, Any]:
+def quality_check_table(title: str, cols: list[str], rows: list[list[str]]) -> list[str]:
+    """Deterministic quality gate — returns list of violation codes (empty = PASS)."""
+    issues: list[str] = []
+    if not cols or len(cols) < 2:
+        issues.append("fewer_than_2_cols")
+    if not rows:
+        issues.append("empty_rows")
+    if (title or "").count("|") >= 2:
+        issues.append("pipe_dumped_title")
+    if cols:
+        n = len(cols)
+        # Excel A|B|C|D... column letter bar
+        upper = [c.strip().upper() for c in cols[:6]]
+        if len(upper) >= 4 and upper == EXCEL_LETTERS[: len(upper)]:
+            issues.append("excel_col_letters")
+        blank = sum(1 for c in cols if SYNTH_HDR_RE.fullmatch(c.strip()))
+        if blank / n >= 0.4:
+            issues.append(f"blank_or_synthetic_headers({blank}/{n})")
+        non_year_num = sum(
+            1 for c in cols if NUM_HDR_RE.fullmatch(c.strip()) and not YEAR_HDR_RE.fullmatch(c.strip())
+        )
+        if n >= 3 and non_year_num / n >= 0.4:
+            issues.append(f"numeric_data_as_header({non_year_num}/{n})")
+    return issues
+
+
+def stitch_verified_records(records: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Quality-gate and stitch contiguous verified continuation pages into logical datasets.
+
+    Each input record must carry: table_id, doc_id, agency_slug, agency, portfolio,
+    foi_reference, request_title, release_date_iso, doc_url, title, caption, units,
+    pages, n_facts, cols, rows.
+    """
+    clean_items: list[dict[str, Any]] = []
+    quarantined: list[dict[str, Any]] = []
+
+    for rec in records:
+        cols = rec["cols"]
+        rows = rec["rows"]
+        title = human_title(rec.get("title", ""), rec.get("caption", ""), rec.get("request_title", ""), rec["table_id"])
+        issues = quality_check_table(title, cols, rows)
+        if issues:
+            quarantined.append({
+                "table_id": rec["table_id"],
+                "agency": rec.get("agency", ""),
+                "ref": rec.get("foi_reference", ""),
+                "title": title[:140],
+                "reasons": issues,
+            })
+            continue
+        item = dict(rec)
+        item["clean_title"] = title
+        item["title_stem"] = clean_title_stem(title).lower()
+        item["page_nums"] = parse_page_numbers(rec.get("pages"))
+        item["first_page"] = item["page_nums"][0] if item["page_nums"] else 0
+        item["col_sig"] = tuple(c.lower().strip() for c in cols)
+        clean_items.append(item)
+
+    # Group by (doc_id, col_sig, title_stem) — only stitches identical tables within the same PDF
+    grouped: dict[tuple[str, tuple[str, ...], str], list[dict[str, Any]]] = collections.defaultdict(list)
+    for item in clean_items:
+        grouped[(item["doc_id"] or item["table_id"], item["col_sig"], item["title_stem"])].append(item)
+
+    datasets: list[dict[str, Any]] = []
+    for (_doc_id, _col_sig, _stem), members in grouped.items():
+        members.sort(key=lambda x: (x["first_page"], x["table_id"]))
+        # Split into contiguous clusters (allow up to 2-page gap for blank/divider pages)
+        clusters: list[list[dict[str, Any]]] = []
+        for m in members:
+            if not clusters:
+                clusters.append([m])
+                continue
+            prev_last = clusters[-1][-1]["page_nums"][-1] if clusters[-1][-1]["page_nums"] else 0
+            cur_first = m["first_page"]
+            if prev_last and cur_first and (cur_first - prev_last) <= 2:
+                clusters[-1].append(m)
+            elif not prev_last and not cur_first:
+                clusters[-1].append(m)
+            else:
+                clusters.append([m])
+
+        for cl in clusters:
+            lead = cl[0]
+            cols = lead["cols"]
+            cols_lower = [c.lower().strip() for c in cols]
+            stitched_rows: list[list[str]] = []
+            all_pages: list[int] = []
+            total_facts = 0
+            source_ids: list[str] = []
+            for m in cl:
+                source_ids.append(m["table_id"])
+                all_pages.extend(m["page_nums"])
+                total_facts += int(m.get("n_facts") or 0)
+                for row in m["rows"]:
+                    # Drop repeated header rows inside continuation pages
+                    if [v.lower().strip() for v in row] == cols_lower:
+                        continue
+                    stitched_rows.append(row)
+
+            # Stable dataset_id: keep lead table_id if single-page, else short hash of lead + cluster size
+            if len(cl) == 1:
+                ds_id = lead["table_id"]
+            else:
+                h = hashlib.sha1(("|".join(source_ids)).encode("utf-8")).hexdigest()[:12]
+                ds_id = f"ds_{h}"
+
+            first_pg = min(all_pages) if all_pages else 0
+            doc_url = lead.get("doc_url") or ""
+            pdf_page_url = f"{doc_url}#page={first_pg}" if (doc_url and first_pg and "#" not in doc_url and doc_url.lower().endswith(".pdf")) else doc_url
+
+            datasets.append({
+                "id": ds_id,
+                "tier": "verified",
+                "agency_slug": lead["agency_slug"],
+                "agency": lead["agency"],
+                "portfolio": lead.get("portfolio") or "",
+                "ref": lead.get("foi_reference") or "",
+                "date": lead.get("release_date_iso") or "",
+                "title": lead["clean_title"],
+                "request": (lead.get("request_title") or "")[:240],
+                "units": (lead.get("units") or "")[:120],
+                "pages": format_page_range(all_pages) or (lead.get("pages") or ""),
+                "first_page": first_pg,
+                "stitched_pages": len(cl),
+                "source_table_ids": source_ids,
+                "rows": len(stitched_rows),
+                "cols": len(cols),
+                "facts": total_facts or (len(stitched_rows) * max(1, len(cols) - 1)),
+                "doc_url": doc_url,
+                "pdf_page_url": pdf_page_url,
+                "csv": f"verified_csv/{ds_id}.csv",
+                "dataset_json": f"datasets/{ds_id}.json",
+                "_cols": cols,
+                "_rows": stitched_rows,
+            })
+
+    datasets.sort(key=lambda d: (-d["facts"], -(d["rows"]), d["date"] or ""), reverse=False)
+    # Sort strictly by facts desc, date desc
+    datasets.sort(key=lambda d: (-d["facts"], d["id"]))
+    return datasets, quarantined
+
+
+def export_public(db_path: Path, out_dir: Path) -> dict[str, Any]:
     out_dir.mkdir(parents=True, exist_ok=True)
     csv_out = out_dir / "verified_csv"
+    ds_out = out_dir / "datasets"
     csv_out.mkdir(parents=True, exist_ok=True)
+    ds_out.mkdir(parents=True, exist_ok=True)
 
     con = duckdb.connect(str(db_path), read_only=True)
     try:
@@ -197,7 +372,7 @@ def export_public(db_path: Path, out_dir: Path, max_machine_tables: int = 6000) 
                        CASE
                          WHEN t.method = 'vision' AND t.check_status LIKE 'pass%' THEN 'verified'
                          WHEN t.method = 'vision' THEN 'vision_flagged'
-                         ELSE 'machine_lead'
+                         ELSE 'legacy_pdfplumber'
                        END AS trust_tier,
                        tl.agency_slug, tl.agency, tl.foi_reference, tl.request_title,
                        tl.release_date_iso, du.doc_url
@@ -213,7 +388,6 @@ def export_public(db_path: Path, out_dir: Path, max_machine_tables: int = 6000) 
             ) TO '{(out_dir / 'tables.parquet').as_posix()}' (FORMAT PARQUET, COMPRESSION ZSTD)
         """)
 
-        # Check if facts table exists in DuckDB
         has_facts = con.execute(
             "SELECT COUNT(*) FROM information_schema.tables WHERE table_name = 'facts'"
         ).fetchone()[0] > 0
@@ -231,8 +405,7 @@ def export_public(db_path: Path, out_dir: Path, max_machine_tables: int = 6000) 
                 "SELECT COUNT(*) FROM facts WHERE layout = 'checked' AND check_status LIKE 'pass%'"
             ).fetchone()[0])
 
-        # 2. Build compact JSON catalog for instant client-side explorer
-        # Include ALL verified/vision tables + top informative text-layer tables (ranked by facts/rows)
+        # 2. Fetch ONLY Verified vision tables for the public explorer (retires legacy pdfplumber!)
         rows = con.execute("""
             WITH lineage AS (
                 SELECT DISTINCT ON (table_id)
@@ -250,109 +423,35 @@ def export_public(db_path: Path, out_dir: Path, max_machine_tables: int = 6000) 
                 FROM facts
                 GROUP BY table_id
             )
-            SELECT t.table_id, t.method, t.pages, t.title, t.caption, t.units,
-                   TRY_CAST(t.n_rows AS INTEGER) AS n_rows,
-                   TRY_CAST(t.n_cols AS INTEGER) AS n_cols,
-                   t.check_status, t.csv_path,
-                   COALESCE(fc.n_facts, 0) AS n_facts,
+            SELECT t.table_id, t.doc_id, t.pages, t.title, t.caption, t.units,
+                   t.csv_path, COALESCE(fc.n_facts, 0) AS n_facts,
                    l.agency_slug, l.agency, l.portfolio, l.foi_reference,
                    l.request_title, l.release_date_iso, du.doc_url
             FROM tables t
             LEFT JOIN lineage l ON t.table_id = l.table_id
             LEFT JOIN doc_urls du ON t.doc_id = du.doc_id
             LEFT JOIN fact_counts fc ON t.table_id = fc.table_id
-            WHERE (t.method = 'vision')
-               OR (COALESCE(fc.n_facts, 0) >= 10 AND TRY_CAST(t.n_rows AS INTEGER) >= 2 AND TRY_CAST(t.n_cols AS INTEGER) >= 2)
-            ORDER BY
-              CASE WHEN t.method = 'vision' AND t.check_status LIKE 'pass%' THEN 0
-                   WHEN t.method = 'vision' THEN 1
-                   ELSE 2 END,
-              COALESCE(fc.n_facts, 0) DESC,
-              l.release_date_iso DESC NULLS LAST
+            WHERE t.method = 'vision' AND t.check_status LIKE 'pass%'
+            ORDER BY l.agency, t.doc_id, t.pages, t.table_id
         """).fetchall()
 
-        cols = [
-            "table_id", "method", "pages", "title", "caption", "units",
-            "n_rows", "n_cols", "check_status", "csv_path", "n_facts",
-            "agency_slug", "agency", "portfolio", "foi_reference",
-            "request_title", "release_date_iso", "doc_url",
+        col_names = [
+            "table_id", "doc_id", "pages", "title", "caption", "units",
+            "csv_path", "n_facts", "agency_slug", "agency", "portfolio",
+            "foi_reference", "request_title", "release_date_iso", "doc_url",
         ]
 
-        catalog: list[dict[str, Any]] = []
-        agency_stats: dict[str, dict[str, Any]] = {}
-        n_verified_tables = 0
-        n_vision_flagged = 0
-        n_machine_leads = 0
-
+        raw_verified: list[dict[str, Any]] = []
         for raw in rows:
-            rec = dict(zip(cols, raw))
-            is_vision = rec["method"] == "vision"
-            is_verified = is_vision and str(rec["check_status"] or "").startswith("pass")
-            if is_verified:
-                tier = "verified"
-                n_verified_tables += 1
-            elif is_vision:
-                tier = "vision_flagged"
-                n_vision_flagged += 1
-            else:
-                if n_machine_leads >= max_machine_tables:
-                    continue
-                tier = "machine_lead"
-                n_machine_leads += 1
-
-            ag_slug = rec["agency_slug"] or "unknown"
-            ag_name = rec["agency"] or ag_slug
-            st = agency_stats.setdefault(ag_slug, {
-                "slug": ag_slug,
-                "agency": ag_name,
-                "portfolio": rec["portfolio"] or "",
-                "verified_tables": 0,
-                "total_tables": 0,
-                "facts": 0,
-            })
-            st["total_tables"] += 1
-            st["facts"] += int(rec["n_facts"] or 0)
-            if is_verified:
-                st["verified_tables"] += 1
-
-            # Copy clean CSV for every vision table and extract inline preview for ALL tiers
-            dl_rel = None
-            prev_cols: list[str] = []
-            prev_rows: list[list[str]] = []
+            rec = dict(zip(col_names, raw))
             csv_rel = (rec["csv_path"] or "").replace("\\", "/")
-            if is_vision and csv_rel:
-                src_csv = ROOT / csv_rel
-                if src_csv.exists():
-                    dst = csv_out / f"{rec['table_id']}.csv"
-                    shutil.copy2(src_csv, dst)
-                    dl_rel = f"verified_csv/{rec['table_id']}.csv"
-                    prev_cols, prev_rows = read_preview(csv_rel, max_rows=6, max_cols=18, max_cell_chars=80)
-            elif csv_rel:
-                prev_cols, prev_rows = read_preview(csv_rel, max_rows=5, max_cols=10, max_cell_chars=55)
+            cols, body_rows = read_full_csv(ROOT / csv_rel) if csv_rel else ([], [])
+            rec["agency_slug"] = rec["agency_slug"] or "unknown"
+            rec["agency"] = rec["agency"] or rec["agency_slug"]
+            rec["cols"] = cols
+            rec["rows"] = body_rows
+            raw_verified.append(rec)
 
-            display_title = human_title(rec["title"], rec["caption"], rec["request_title"], rec["table_id"])
-            catalog.append({
-                "id": rec["table_id"],
-                "tier": tier,
-                "status": rec["check_status"] or "",
-                "agency_slug": ag_slug,
-                "agency": ag_name,
-                "ref": rec["foi_reference"] or "",
-                "date": rec["release_date_iso"] or "",
-                "title": display_title[:240],
-                "request": (rec["request_title"] or "")[:240],
-                "units": (rec["units"] or "")[:120],
-                "pages": rec["pages"] or "",
-                "rows": int(rec["n_rows"] or 0),
-                "cols": int(rec["n_cols"] or 0),
-                "facts": int(rec["n_facts"] or 0),
-                "doc_url": rec["doc_url"] or "",
-                "csv": dl_rel,
-                "preview_cols": prev_cols,
-                "preview_rows": prev_rows,
-            })
-
-        # Totals across full catalogue
         n_agencies = int(con.execute("SELECT COUNT(DISTINCT agency_slug) FROM table_lineage").fetchone()[0])
         n_requests = int(con.execute("SELECT COUNT(*) FROM requests").fetchone()[0])
         n_docs = int(con.execute("SELECT COUNT(*) FROM documents").fetchone()[0])
@@ -360,39 +459,81 @@ def export_public(db_path: Path, out_dir: Path, max_machine_tables: int = 6000) 
     finally:
         con.close()
 
-    agencies_list = sorted(agency_stats.values(), key=lambda x: (-x["verified_tables"], -x["facts"], x["agency"]))
+    datasets, quarantined = stitch_verified_records(raw_verified)
 
-    manifest = {
-        "built_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-        "attribution": ATTRIBUTION_NOTICE,
-        "totals": {
-            "agencies_with_tables": n_agencies,
-            "foi_requests": n_requests,
-            "unique_documents": n_docs,
-            "raw_tables": n_tables_all,
-            "facts_total": n_facts_total,
-            "verified_facts": n_verified_facts,
-            "explorer_verified_tables": n_verified_tables,
-            "explorer_vision_flagged": n_vision_flagged,
-            "explorer_machine_leads": n_machine_leads,
-            "explorer_total_tables": len(catalog),
-        },
-        "artifacts": [
-            "agencies.parquet",
-            "requests.parquet",
-            "tables.parquet",
-            "verified_facts.parquet",
-            "explorer_index.json",
-        ],
-    }
+    # Write stitched CSVs + lazy per-dataset JSONs and build slim catalog
+    slim_catalog: list[dict[str, Any]] = []
+    agency_stats: dict[str, dict[str, Any]] = {}
+    for ds in datasets:
+        cols = ds.pop("_cols")
+        body_rows = ds.pop("_rows")
 
-    # Pick verified featured tables dynamically by title match (1 per curated story card)
+        # Write clean stitched CSV
+        with (csv_out / f"{ds['id']}.csv").open("w", encoding="utf-8", newline="") as fh:
+            w = csv.writer(fh)
+            w.writerow(cols)
+            w.writerows(body_rows)
+
+        # Write lazy full dataset JSON (fetched on demand when user clicks a row/card)
+        ds_payload = {
+            "id": ds["id"],
+            "title": ds["title"],
+            "agency": ds["agency"],
+            "ref": ds["ref"],
+            "date": ds["date"],
+            "pages": ds["pages"],
+            "stitched_pages": ds["stitched_pages"],
+            "units": ds["units"],
+            "doc_url": ds["doc_url"],
+            "pdf_page_url": ds["pdf_page_url"],
+            "csv": ds["csv"],
+            "cols": cols,
+            "rows": body_rows,
+        }
+        (ds_out / f"{ds['id']}.json").write_text(json.dumps(ds_payload, separators=(",", ":")), encoding="utf-8")
+
+        ag_slug = ds["agency_slug"]
+        st = agency_stats.setdefault(ag_slug, {
+            "slug": ag_slug,
+            "agency": ds["agency"],
+            "portfolio": ds["portfolio"],
+            "verified_datasets": 0,
+            "verified_tables": 0,
+            "facts": 0,
+        })
+        st["verified_datasets"] += 1
+        st["verified_tables"] += ds["stitched_pages"]
+        st["facts"] += ds["facts"]
+
+        slim_catalog.append({
+            "id": ds["id"],
+            "tier": "verified",
+            "agency_slug": ds["agency_slug"],
+            "agency": ds["agency"],
+            "ref": ds["ref"],
+            "date": ds["date"],
+            "title": ds["title"],
+            "request": ds["request"],
+            "units": ds["units"],
+            "pages": ds["pages"],
+            "stitched_pages": ds["stitched_pages"],
+            "rows": ds["rows"],
+            "cols": ds["cols"],
+            "facts": ds["facts"],
+            "doc_url": ds["doc_url"],
+            "pdf_page_url": ds["pdf_page_url"],
+            "csv": ds["csv"],
+            "dataset_json": ds["dataset_json"],
+        })
+
+    agencies_list = sorted(agency_stats.values(), key=lambda x: (-x["verified_datasets"], -x["facts"], x["agency"]))
+
+    # Curated featured shelf (all verified, stitched, quality-gated)
     featured: list[dict[str, Any]] = []
     used_ids: set[str] = set()
-    verified_only = [t for t in catalog if t["tier"] == "verified"]
     for needle, tag, headline, blurb in FEATURED_SPECS:
         nl = needle.lower()
-        hit = next((t for t in verified_only if nl in (t["title"] or "").lower() and t["id"] not in used_ids), None)
+        hit = next((t for t in slim_catalog if nl in (t["title"] or "").lower() and t["id"] not in used_ids), None)
         if hit:
             used_ids.add(hit["id"])
             featured.append({
@@ -405,31 +546,78 @@ def export_public(db_path: Path, out_dir: Path, max_machine_tables: int = 6000) 
                 "rows": hit["rows"],
                 "cols": hit["cols"],
                 "facts": hit["facts"],
+                "stitched_pages": hit["stitched_pages"],
             })
 
-    explorer = {
+    quality_audit = {
+        "built_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "raw_verified_pages_checked": len(raw_verified),
+        "quarantined_count": len(quarantined),
+        "stitched_logical_datasets": len(slim_catalog),
+        "continuation_pages_collapsed": (len(raw_verified) - len(quarantined)) - len(slim_catalog),
+        "legacy_pdfplumber_exposed_in_web_ui": 0,
+        "quarantined": quarantined,
+    }
+
+    manifest = {
+        "built_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "schema_version": 2,
+        "attribution": ATTRIBUTION_NOTICE,
+        "totals": {
+            "agencies_with_tables": n_agencies,
+            "agencies_with_verified": len(agencies_list),
+            "foi_requests": n_requests,
+            "unique_documents": n_docs,
+            "raw_tables": n_tables_all,
+            "facts_total": n_facts_total,
+            "verified_facts": n_verified_facts,
+            "verified_source_tables": len(raw_verified) - len(quarantined),
+            "verified_datasets": len(slim_catalog),
+            "quarantined_tables": len(quarantined),
+            "explorer_verified_tables": len(slim_catalog),
+            "explorer_total_tables": len(slim_catalog),
+        },
+        "artifacts": [
+            "catalog_slim.json",
+            "oaic_scorecard.json",
+            "oaic_scorecard.parquet",
+            "quality_audit.json",
+            "agencies.parquet",
+            "requests.parquet",
+            "tables.parquet",
+            "verified_facts.parquet",
+        ],
+    }
+
+    slim_payload = {
         "manifest": manifest,
+        "quality_audit": {k: v for k, v in quality_audit.items() if k != "quarantined"},
         "agencies": agencies_list,
         "featured": featured,
-        "tables": catalog,
+        "tables": slim_catalog,
     }
+
     (out_dir / "manifest.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
-    (out_dir / "explorer_index.json").write_text(json.dumps(explorer, separators=(",", ":")), encoding="utf-8")
+    (out_dir / "quality_audit.json").write_text(json.dumps(quality_audit, indent=2), encoding="utf-8")
+    slim_bytes = json.dumps(slim_payload, separators=(",", ":")).encode("utf-8")
+    (out_dir / "catalog_slim.json").write_bytes(slim_bytes)
+    # Keep explorer_index.json updated cleanly (zero legacy pdfplumber junk) for backward compatibility
+    (out_dir / "explorer_index.json").write_bytes(slim_bytes)
+
     print(
-        f"PUBLIC EXPORT COMPLETE | verified_tables={n_verified_tables} | vision_flagged={n_vision_flagged} "
-        f"| machine_leads={n_machine_leads} | verified_facts={n_verified_facts:,} / {n_facts_total:,} "
-        f"| agencies={len(agencies_list)} -> {out_dir}"
+        f"V2 PUBLIC EXPORT COMPLETE | verified_src={len(raw_verified)} -> quarantined={len(quarantined)} -> "
+        f"stitched_datasets={len(slim_catalog)} (collapsed {quality_audit['continuation_pages_collapsed']} continuations) | "
+        f"catalog_slim={len(slim_bytes)/1024:.0f} KB | featured={len(featured)} | agencies={len(agencies_list)}"
     )
     return manifest
 
 
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(description="Export public Parquet and explorer JSON for FOI Commons")
+    ap = argparse.ArgumentParser(description="Export v2 verified stitched FOI datasets + slim catalog")
     ap.add_argument("--db", type=Path, default=DEFAULT_DB)
     ap.add_argument("--out-dir", type=Path, default=DEFAULT_OUT)
-    ap.add_argument("--max-machine-tables", type=int, default=6000)
     args = ap.parse_args(argv)
-    export_public(args.db, args.out_dir, max_machine_tables=args.max_machine_tables)
+    export_public(args.db, args.out_dir)
     return 0
 
 
