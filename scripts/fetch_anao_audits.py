@@ -1,0 +1,162 @@
+#!/usr/bin/env python3
+"""Harvest official ANAO Performance Audits from anao.gov.au/pubs/performance-audit.
+
+Fetches structured metadata for Commonwealth Auditor-General performance audit reports
+(report number, FY, published date, title, audit objective/summary, URL) across the
+most recent listing pages (10 reports/page) and exports:
+  - data/public/anao_audits.json
+  - data/public/anao_audits.parquet
+"""
+
+from __future__ import annotations
+
+import argparse
+import datetime as dt
+import json
+import re
+import time
+import urllib.request
+from pathlib import Path
+from typing import Any
+
+import pyarrow as pa
+import pyarrow.parquet as pq
+from bs4 import BeautifulSoup
+
+ROOT = Path(__file__).resolve().parent.parent
+PUBLIC_DIR = ROOT / "data" / "public"
+BASE_URL = "https://www.anao.gov.au"
+LIST_URL = f"{BASE_URL}/pubs/performance-audit?page={{page}}"
+UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+
+REPORT_RE = re.compile(r"Auditor-General\s+Report\s+No\.?\s*(\d+)\s+of\s+(\d{4}[–-]\d{2})", re.I)
+DATE_RE = re.compile(r"Published:\s*(?:[A-Za-z]+\s+)?(\d{1,2}\s+[A-Za-z]+\s+\d{4})", re.I)
+
+
+def fetch_page_html(page: int) -> str:
+    url = LIST_URL.format(page=page)
+    for attempt in range(4):
+        req = urllib.request.Request(url, headers={"User-Agent": UA})
+        try:
+            with urllib.request.urlopen(req, timeout=25) as resp:
+                return resp.read().decode("utf-8", errors="replace")
+        except Exception:
+            if attempt < 3:
+                time.sleep(1.5 * (2**attempt))
+                continue
+            raise
+    raise RuntimeError(f"Failed fetching ANAO listing page {page}")
+
+
+def _parse_au_date(s: str) -> str:
+    try:
+        return dt.datetime.strptime(s.strip(), "%d %B %Y").date().isoformat()
+    except ValueError:
+        return ""
+
+
+def parse_listing_html(html: str) -> list[dict[str, Any]]:
+    soup = BeautifulSoup(html, "html.parser")
+    out: list[dict[str, Any]] = []
+    seen_urls: set[str] = set()
+    for card in soup.select(".views-row"):
+        link = None
+        for a in card.find_all("a", href=True):
+            if "/work/performance-audit/" in a["href"]:
+                link = a
+                if a.get_text(strip=True):
+                    break
+        if not link:
+            continue
+        href = link["href"].strip()
+        full_url = href if href.startswith("http") else f"{BASE_URL}{href}"
+        if full_url in seen_urls:
+            continue
+        seen_urls.add(full_url)
+
+        raw_text = re.sub(r"[\u00a0\u200a\s]+", " ", card.get_text(" | ", strip=True)).strip()
+        m_rep = REPORT_RE.search(raw_text)
+        report_no = int(m_rep.group(1)) if m_rep else None
+        fy = m_rep.group(2).replace("–", "-") if m_rep else ""
+
+        m_date = DATE_RE.search(raw_text)
+        pub_iso = _parse_au_date(m_date.group(1)) if m_date else ""
+
+        # Title: prefer heading inside card, fallback to link text
+        h = card.find(["h2", "h3", "h4"])
+        title = re.sub(r"\s+", " ", h.get_text(" ", strip=True)) if h else re.sub(r"\s+", " ", link.get_text(" ", strip=True))
+        if not title:
+            parts = [p.strip() for p in raw_text.split(" | ") if p.strip()]
+            title = next((p for p in parts if len(p) > 12 and not p.lower().startswith(("performance audit", "(auditor-general", "published", "new"))), "")
+
+        # Objective / summary paragraph
+        summary = ""
+        for p in card.find_all("p"):
+            txt = re.sub(r"\s+", " ", p.get_text(" ", strip=True))
+            if len(txt) >= 35 and not txt.lower().startswith("published:"):
+                summary = txt[:420]
+                break
+
+        out.append(
+            {
+                "report_no": report_no,
+                "fy": fy,
+                "published_date": pub_iso,
+                "title": title,
+                "summary": summary,
+                "url": full_url,
+            }
+        )
+    return out
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description="Harvest ANAO performance audit reports")
+    ap.add_argument("--pages", type=int, default=8, help="Number of listing pages to fetch (10 audits/page)")
+    args = ap.parse_args(argv)
+
+    PUBLIC_DIR.mkdir(parents=True, exist_ok=True)
+    audits: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for p in range(args.pages):
+        try:
+            html = fetch_page_html(p)
+        except Exception as exc:
+            if audits:
+                print(f"WARN: stopping after page {p-1} ({exc})")
+                break
+            raise
+        rows = parse_listing_html(html)
+        if not rows:
+            break
+        for r in rows:
+            if r["url"] not in seen:
+                seen.add(r["url"])
+                audits.append(r)
+        time.sleep(0.8)
+
+    audits.sort(key=lambda x: (x["published_date"] or "", x["report_no"] or 0), reverse=True)
+    by_fy: dict[str, int] = {}
+    for a in audits:
+        if a["fy"]:
+            by_fy[a["fy"]] = by_fy.get(a["fy"], 0) + 1
+
+    payload = {
+        "built_at": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"),
+        "source": "Australian National Audit Office (ANAO) Performance Audit Reports",
+        "source_url": f"{BASE_URL}/pubs/performance-audit",
+        "attribution": "Source: Australian National Audit Office (ANAO), © Commonwealth of Australia (CC BY-NC-ND 3.0 AU).",
+        "total_harvested": len(audits),
+        "by_fy": by_fy,
+        "audits": audits,
+    }
+    (PUBLIC_DIR / "anao_audits.json").write_text(json.dumps(payload, separators=(",", ":")), encoding="utf-8")
+    if audits:
+        pq.write_table(pa.Table.from_pylist(audits), PUBLIC_DIR / "anao_audits.parquet", compression="zstd")
+
+    print(f"ANAO AUDITS OK | count={len(audits)} | by_fy={by_fy} | latest={audits[0]['published_date'] if audits else ''} ({audits[0]['title'][:60] if audits else ''})")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

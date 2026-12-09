@@ -49,6 +49,8 @@ def collect_files(public_dir: Path, include_csvs: bool = True) -> list[tuple[Pat
         "quality_audit.json",
         "oaic_scorecard.json",
         "oaic_scorecard.parquet",
+        "anao_audits.json",
+        "anao_audits.parquet",
         "agencies.parquet",
         "requests.parquet",
         "tables.parquet",
