@@ -1,5 +1,13 @@
-"""Phase 2 prototype: extract tables from archived FOI PDFs with pdfplumber.
+"""DEPRECATED (v1 legacy pdfplumber extractor) — DO NOT USE FOR PRODUCTION / PUBLIC UI.
 
+Retired in v2 because pdfplumber text-layer extraction produced 98.6% broken/pipe-dumped
+titles and 55.3% blank merged headers on Australian FOI PDFs.
+Use instead:
+  - `scripts/extract_pdf_chunks.py` (native multi-page PDF chunks via Gemini 3.5 Flash-Lite Flex)
+  - `scripts/transcribe_vision.py` (page-level vision + verification pipeline)
+  - `scripts/export_public_data.py` (v2 quality-gated, stitched public dataset exporter)
+
+Legacy notes:
 Input:  data/survey/survey_docs.csv by default, or --survey <csv> (scripts/survey.py writes one), filtered by --classes.
 Output: data/extract/<source>/<reference>/<pdf-stem>/p<page>_t<n>.csv  (one CSV per table)
         data/extract/tables_index.csv  (one row per table, appended after each document)
@@ -10,6 +18,14 @@ Usage: python scripts/extract_tables.py [--limit N] [--max-pages N] [--classes "
 A document saved under several logs (same sha256 in data/catalogue/document_sources.csv) is extracted once.
 """
 import argparse, csv, os, re, sys, time
+import warnings
+
+warnings.warn(
+    "scripts/extract_tables.py (pdfplumber) is DEPRECATED and excluded from the public v2 catalog. "
+    "Use scripts/extract_pdf_chunks.py or scripts/transcribe_vision.py instead.",
+    DeprecationWarning,
+    stacklevel=2,
+)
 
 import pdfplumber
 

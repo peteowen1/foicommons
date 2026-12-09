@@ -29,6 +29,10 @@ ROOT = Path(__file__).resolve().parent.parent
 PUBLIC_DIR = ROOT / "data" / "public"
 UA = "foicommons-oaic-harvester/0.1 (+https://inthegame.blog/foi/)"
 
+OAIC_2025_26_YTD_URL = (
+    "https://data.gov.au/data/dataset/b0771c28-09cc-4c4e-9e61-9a96f6e3d040/"
+    "resource/0438fe31-540c-47cd-8923-826fa13b30c2/download/agency-foi-data-2025-26-q1-to-q3-as-at-18-may-2026.xlsx"
+)
 OAIC_2024_25_URL = (
     "https://data.gov.au/data/dataset/b0771c28-09cc-4c4e-9e61-9a96f6e3d040/"
     "resource/f372d955-c5a4-4c60-b2ab-f252092f8978/download/agency-foi-data-202425.xlsx"
@@ -100,11 +104,18 @@ def _read_two_row_sheet(ws: Any) -> tuple[list[tuple[str, str]], list[tuple[str,
     return specs, rows
 
 
+SUB_ALIASES = {
+    "p": {"p", "personal"},
+    "o": {"o", "other"},
+    "t": {"t", "total"},
+}
+
+
 def _find_col(specs: list[tuple[str, str]], group_substr: str, sub: str) -> int | None:
     gs = group_substr.lower()
-    sub_l = sub.lower()
+    want = SUB_ALIASES.get(sub.lower(), {sub.lower()})
     for idx, (g, s) in enumerate(specs):
-        if gs in g.lower() and s.lower() == sub_l:
+        if gs in g.lower() and s.lower() in want:
             return idx
     return None
 
@@ -205,16 +216,17 @@ def parse_agency_workbook(xlsx_bytes: bytes, fy: str = "2024-25") -> dict[str, A
                 over30 += int(round(_num(vals[idx])))
         rec["late_over_30_total"] = over30
 
-    # 4. Charges
-    specs, rows = _read_two_row_sheet(wb["Charges"])
-    i_cn = _find_col(specs, "charges notified", "T")
-    i_cna = _find_col(specs, "Total charges notified", "T")
-    i_cca = _find_col(specs, "Total charges collected", "T")
-    for port, name, vals in rows:
-        rec = get_ag(name, port)
-        rec["charges_notified_n"] = int(round(_num(vals[i_cn]))) if i_cn is not None else 0
-        rec["charges_notified_aud"] = round(_num(vals[i_cna]), 2) if i_cna is not None else 0.0
-        rec["charges_collected_aud"] = round(_num(vals[i_cca]), 2) if i_cca is not None else 0.0
+    # 4. Charges (optional — YTD quarterly files omit Charges)
+    if "Charges" in wb.sheetnames:
+        specs, rows = _read_two_row_sheet(wb["Charges"])
+        i_cn = _find_col(specs, "charges notified", "T")
+        i_cna = _find_col(specs, "Total charges notified", "T")
+        i_cca = _find_col(specs, "Total charges collected", "T")
+        for port, name, vals in rows:
+            rec = get_ag(name, port)
+            rec["charges_notified_n"] = int(round(_num(vals[i_cn]))) if i_cn is not None else 0
+            rec["charges_notified_aud"] = round(_num(vals[i_cna]), 2) if i_cna is not None else 0.0
+            rec["charges_collected_aud"] = round(_num(vals[i_cca]), 2) if i_cca is not None else 0.0
 
     # 5. Practical refusal
     if "Practical refusal" in wb.sheetnames:
@@ -382,10 +394,21 @@ def main(argv: list[str] | None = None) -> int:
 
     args.out_dir.mkdir(parents=True, exist_ok=True)
     b24 = download(OAIC_2024_25_URL)
+    b25 = download(OAIC_2025_26_YTD_URL)
     bh = download(OAIC_HIST_URL)
 
     parsed = parse_agency_workbook(b24, fy="2024-25")
+    parsed_ytd = parse_agency_workbook(b25, fy="2025-26 Q1-Q3")
     history = parse_history_workbook(bh)
+
+    # Attach 2025-26 YTD snapshot fields onto matching agencies for quick YoY comparison
+    ytd_by_ag = {a["agency"]: a for a in parsed_ytd["agencies"]}
+    for a in parsed["agencies"]:
+        y = ytd_by_ag.get(a["agency"])
+        if y:
+            a["ytd_2526_requests"] = y["received_total"]
+            a["ytd_2526_other_refused_pct"] = y["other_refused_pct"]
+            a["ytd_2526_late_pct"] = y["late_pct"]
 
     payload = {
         "built_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
@@ -393,6 +416,8 @@ def main(argv: list[str] | None = None) -> int:
         "source_url": DATASET_PAGE_URL,
         "attribution": "Derived from OAIC Freedom of Information Statistics (data.gov.au). Source © Commonwealth of Australia (CC BY 3.0 AU).",
         "fy": parsed["fy"],
+        "ytd_fy": parsed_ytd["fy"],
+        "ytd_totals": parsed_ytd["totals"],
         "agencies_count": parsed["agencies_count"],
         "totals": parsed["totals"],
         "history": history,

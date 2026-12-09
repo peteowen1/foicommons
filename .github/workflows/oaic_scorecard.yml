@@ -1,0 +1,28 @@
+name: Refresh OAIC FOI Agency Scorecard
+
+on:
+  schedule:
+    # Quarterly (1st of Feb, May, Aug, Nov at 02:00 UTC)
+    - cron: "0 2 1 2,5,8,11 *"
+  workflow_dispatch:
+
+jobs:
+  refresh-oaic-scorecard:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install dependencies
+        run: python -m pip install --upgrade pip openpyxl pyarrow pytest
+      - name: Run OAIC scorecard parser unit tests
+        run: python -m pytest tests/test_oaic_scorecard.py -q
+      - name: Fetch latest OAIC 2024-25, 2025-26 YTD & 1982-2025 workbooks
+        run: python scripts/fetch_oaic_scorecard.py
+      - name: Publish updated OAIC scorecard to Cloudflare R2
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_R2_TOKEN: ${{ secrets.CLOUDFLARE_R2_TOKEN }}
+        run: python scripts/publish_public_r2.py --no-csvs

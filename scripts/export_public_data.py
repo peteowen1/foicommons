@@ -462,6 +462,20 @@ def export_public(db_path: Path, out_dir: Path) -> dict[str, Any]:
     datasets, quarantined = stitch_verified_records(raw_verified)
 
     # Write stitched CSVs + lazy per-dataset JSONs and build slim catalog
+    # Load optional Gemini Flex dataset enrichments (plain-English takeaway + topics)
+    enr_path = ROOT / "data" / "extract" / "vision" / "dataset_enrichments.jsonl"
+    enrichments: dict[str, dict[str, Any]] = {}
+    if enr_path.exists():
+        for line in enr_path.read_text(encoding="utf-8").splitlines():
+            if not line.strip():
+                continue
+            try:
+                rec = json.loads(line)
+                if rec.get("id"):
+                    enrichments[rec["id"]] = rec
+            except Exception:
+                continue
+
     slim_catalog: list[dict[str, Any]] = []
     agency_stats: dict[str, dict[str, Any]] = {}
     for ds in datasets:
@@ -487,6 +501,8 @@ def export_public(db_path: Path, out_dir: Path) -> dict[str, Any]:
             "doc_url": ds["doc_url"],
             "pdf_page_url": ds["pdf_page_url"],
             "csv": ds["csv"],
+            "takeaway": (enrichments.get(ds["id"]) or {}).get("takeaway", ""),
+            "topics": (enrichments.get(ds["id"]) or {}).get("topics", []),
             "cols": cols,
             "rows": body_rows,
         }
@@ -524,6 +540,8 @@ def export_public(db_path: Path, out_dir: Path) -> dict[str, Any]:
             "pdf_page_url": ds["pdf_page_url"],
             "csv": ds["csv"],
             "dataset_json": ds["dataset_json"],
+            "takeaway": (enrichments.get(ds["id"]) or {}).get("takeaway", ""),
+            "topics": (enrichments.get(ds["id"]) or {}).get("topics", []),
         })
 
     agencies_list = sorted(agency_stats.values(), key=lambda x: (-x["verified_datasets"], -x["facts"], x["agency"]))
