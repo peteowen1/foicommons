@@ -1,6 +1,6 @@
 # NEXT-STEPS
 
-Living queue for foicommons. Read this first. Last updated 10 December 2026. History: `docs/backlog/journal-2026-10.md`
+Living queue for foicommons. Read this first. Last updated 11 December 2026. History: `docs/backlog/journal-2026-10.md`
 (7-9 October sessions), `docs/backlog/journal-2026-11.md` (check-squad and naming detail). Decisions and things deliberately not done: `docs/DECISIONS.md`.
 
 ## Where it stands
@@ -8,7 +8,7 @@ Living queue for foicommons. Read this first. Last updated 10 December 2026. His
 - **Phase 1 archive: done.** All-agency run finished 8 October 20:43 (170/170 logs; NDIS 403 recorded).
   Survey: 19,310 files, 14,312 unique documents (count from `documents`, never raw folders; `docs/data-model.md`).
 - **Phase 2 extraction.** Counted 10 December from `catalogue.duckdb`: 141,323 tables (134,177 pdfplumber;
-  7,146 vision, 5,940 of them check-passed), `facts` 1,334,017 from 21,537 tables. The 8-10 December
+  7,146 vision, 5,940 of them check-passed), `facts` 1,327,593 (after row-counter columns were dropped). The 8-10 December
   run used Gemini triage and vision over the scanned archive (commits `856cb41` to `b5d1022`).
   Rebuild: `python -P scripts/build_catalogue.py` then `python -P scripts/build_facts.py`.
 - **Phase 3 publish: live.** `scripts/export_public_data.py` (verified tables only, personal-information
@@ -19,8 +19,8 @@ Living queue for foicommons. Read this first. Last updated 10 December 2026. His
   went public, so they were deleted on 10 December (Pete) and saved to `data/backup/`. Do not upload an
   archive to a release on this repo (`docs/rights.md`).
 - **Analysis**: `analyses/jobseeker-deaths/` (`rebuild.py`, 20 asserted figures).
-- **Checks**: Haiku check squad after each chunk of work (see `CLAUDE.md`). Last run: seed 19, 10 December.
-  Seed 19 run 10 December on the 8-10 December extraction.
+- **Checks**: Haiku check squad after each chunk of work (see `CLAUDE.md`). Last run: seed 19, 10 December,
+  on the 8-10 December extraction.
 
 ## Needs Pete
 
@@ -53,7 +53,7 @@ Living queue for foicommons. Read this first. Last updated 10 December 2026. His
 3. OPEN **Act on the 10 December extraction review** (`docs/reviews/2026-12-10-extraction-review.md`).
    Reviewed and check squad seed 19 run; fixed that day: `checks_run` on every public table, honest notice,
    row-counter columns, publisher. Open, in order: (a) the web page still says "100% OCR + arithmetic checked" and badges every row Verified:
-   with the ITG session, awaiting Pete there; then make `verified_datasets` mean 5,140 (see `listed_datasets`);
+   see item 16 (`verified_datasets` now means the 5,140 checked ones);
    (b) OCR check is not positional and is the only check on about 2,844 datasets; (c) repair prompt shows the
    failing sum; (d) save raw model responses; (e) placeholder-header tables; (f) DONE 10 December: harvester floors and cross-checks (ANAO, OAIC);
    (g) hand-typed featured numbers. Done when: each is fixed or dropped with a reason in `docs/DECISIONS.md`.
@@ -76,8 +76,8 @@ Living queue for foicommons. Read this first. Last updated 10 December 2026. His
 10. OPEN **Research-table sweep** (deferred by Pete 8 October): D520, 2 `out_of_scope` maybes, 5 tables in
     `scanned_wayback/skipped/*.csv`. ~0.6M Sonnet tokens.
 11. OPEN **First PR to `main`**: no `main` branch yet, and `dev` is the default branch of a public repo
-    whose data is already live. Create `main` via a reviewed PR; the personal-information fixes made after
-    the first review (`7fcb340`) need their second review first.
+    whose data is already live. Second review done 11 December (screen, publisher, harvesters; findings fixed
+    the same day, fix commit not re-reviewed). Done when: `main` exists via a reviewed PR.
 12. OPEN **ANAO audits refresh: run from the laptop.** anao.gov.au does not answer GitHub's runners: three
     manual runs on 10 December timed out on the first request, the last on `04c20cd` with the project
     User-Agent and 3 s delay (run 48498059062), while the laptop gets HTTP 200. The workflow is switched off
@@ -89,9 +89,16 @@ Living queue for foicommons. Read this first. Last updated 10 December 2026. His
 13. OPEN **Tests do not run anywhere on push.** Both workflows are scheduled only. Three test files need
     `pydantic`, `pdfplumber` and `bs4`, which no single local Python has. Done when: a push workflow runs
     `pytest tests` with the needed packages and is green.
-14. OPEN **Personal information: names without an honorific were never scanned** (10 December). The scan
-    matched Mr, Mrs, Ms, Miss and Dr only. Done when: a second scan method has been run over the published
-    text and its hits classed. Record of what is withheld so far: `data/pii/REMOVED-2026-12-10.md`.
+14. OPEN **Personal information: second name scan run 11 December, awaiting Pete's call on what to withhold.**
+    `scripts/pii_name_scan.py` (first-name list, name shapes, name-like column headers) read all 11,458
+    published files: 2,079 candidate values classed by Sonnet (one pass, not re-checked): 35 likely private,
+    112 unclear, the rest officials, public figures, organisations or not names. Recall on the first scan's
+    hits with the honorific removed: 477 of 514 where two or more name words are on the page. It cannot see
+    one-word names or names made only of ordinary words. Row-level answers: `data/pii/names_classes/`.
+    Also 11 December: review of the screen found and fixed missed mobile forms, missed email providers (one
+    address in 4 table titles is public until the next export), and a failed export leaving unscreened
+    files that the publisher would upload (`.export_unfinished` marker now blocks it).
+    Done when: Pete's choice is applied, exported and uploaded, and `data/pii/REMOVED-*.md` records it.
 15. OPEN **Published names still say "verified" for everything** (10 December): the file
     `verified_facts.parquet` and the total `verified_facts` (221,314) include facts from the 583 unchecked
     datasets and 75 quality-gated tables. Renaming breaks the blog page. Done when: agreed with the ITG

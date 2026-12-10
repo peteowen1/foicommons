@@ -174,3 +174,59 @@ def test_sql_list_rejects_anything_but_plain_ids():
     assert mod._sql_list({"b2", "a1"}) == "('a1', 'b2')"
     with pytest.raises(ValueError):
         mod._sql_list({"x'); DROP TABLE facts; --"})
+
+
+# Forms the 11 December 2026 review found passing through unchanged.
+@pytest.mark.parametrize("text", [
+    "+61 (0)4 1234 5678", "+61(0)412345678", "(0412) 345 678", "04 12 345 678", "0412 345 678",
+])
+def test_more_mobile_forms_removed(text):
+    assert screen().clean_text(f"call {text} today") == f"call {ps.MOBILE_MARK} today"
+
+
+def test_mobile_after_a_label_and_the_second_of_a_pair():
+    s = screen()
+    assert s.clean_text("Mob-0412 345 678") == f"Mob-{ps.MOBILE_MARK}"
+    assert s.clean_text("Ph.0412345678") == f"Ph.{ps.MOBILE_MARK}"
+    assert s.clean_text("0412 345 678/0498 765 432") == f"{ps.MOBILE_MARK}/{ps.MOBILE_MARK}"
+    assert s.clean_text("0412345678,0498765432") == f"{ps.MOBILE_MARK},{ps.MOBILE_MARK}"
+    assert s.counts["mobile_removed"] == 6
+
+
+@pytest.mark.parametrize("text", ["12/0412 345 678", "1,0412 345 678", "value 0.0412345678", "2004 12 345 678"])
+def test_figures_that_look_like_a_mobile_after_a_digit_are_untouched(text):
+    assert screen().clean_text(text) == text
+
+
+@pytest.mark.parametrize("addr", [
+    "a@tpg.com.au", "a@telstra.com", "a@dodo.com.au", "a@internode.on.net", "a@aussiebb.com.au",
+    "a@iprimus.com.au", "a@y7mail.com", "a@rocketmail.com", "a@mac.com", "a@zoho.com", "a@mail.com",
+])
+def test_more_consumer_providers_removed(addr):
+    assert screen().clean_text(f"write to {addr} please") == f"write to {ps.EMAIL_MARK} please"
+
+
+def test_apostrophe_in_an_address_leaves_nothing_behind():
+    assert screen().clean_text("o'brien@gmail.com") == ps.EMAIL_MARK
+
+
+def test_listed_header_is_removed_from_the_measure_built_from_it():
+    # build_facts turns the header "Zedname, A." into the measure "Zedname A"
+    s = screen(cells={"t1": [ps.cell_key("Zedname, A.")]})
+    s.resolve_cells("t1", ["year", "Zedname, A."], [["2024", "3"]])
+    assert s.clean_cell("t1", "Zedname A") == ps.CELL_MARK
+    assert "zedname" not in s.clean_cell("t1", "paid to zedname_a in 2024").lower()
+
+
+def test_delete_script_refuses_another_prefix(tmp_path, capsys):
+    import delete_stale_r2 as d
+    keys = tmp_path / "k.json"
+    keys.write_text('["datasets/x.json"]', encoding="utf-8")
+    assert d.main([str(keys), "--prefix", "other"]) == 1
+    assert "only deletes under foicommons/" in capsys.readouterr().err
+
+
+def test_unfinished_marker_name_is_the_same_in_exporter_and_publisher():
+    import export_public_data as e
+    src = (Path(e.__file__).parent / "publish_public_r2.py").read_text(encoding="utf-8")
+    assert f'UNFINISHED_MARKER = "{e.UNFINISHED_MARKER}"' in src

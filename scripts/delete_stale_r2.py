@@ -46,6 +46,9 @@ def main(argv: list[str] | None = None) -> int:
         print(f"ERROR: {len(still_local)} keys are still in data/public, so the export still produces them "
               f"(first: {still_local[0]}). Run the export first; refusing.", file=sys.stderr)
         return 2
+    if args.prefix.strip("/") != "foicommons":
+        print("ERROR: this script only deletes under foicommons/", file=sys.stderr)
+        return 1
     print(f"{len(keys)} keys to delete from r2://{args.bucket}/{args.prefix}/")
     if not args.yes:
         print("dry run: pass --yes to delete")

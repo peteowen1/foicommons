@@ -52,22 +52,30 @@ MOBILE_MARK = "[mobile removed]"
 CELL_MARK = "[removed: personal information]"
 TITLE_MARK = "[title withheld: personal information]"
 
-_EMAIL_RE = re.compile(r"(?<![\w.])[A-Za-z0-9._%+-]+@([A-Za-z0-9.-]+\.[A-Za-z]{2,})")
+_EMAIL_RE = re.compile(r"(?<![\w.'])[A-Za-z0-9._%+'-]+@([A-Za-z0-9.-]+\.[A-Za-z]{2,})")
 # the provider name must be the registered domain (gmail.com, bigpond.net.au), so an
 # organisation such as live.nsw.gov.au is not treated as webmail
 _WEBMAIL_RE = re.compile(
-    r"(?:^|\.)(?:(?:gmail|googlemail|hotmail|outlook|live|msn|yahoo|ymail|icloud|"
-    r"bigpond|optusnet|iinet|internode|westnet|ozemail|protonmail|fastmail|aol|gmx)"
-    r"\.(?:com|net|co|fm)(?:\.[a-z]{2})?|proton\.me|pm\.me|me\.com)$",
+    r"(?:^|\.)(?:(?:gmail|googlemail|hotmail|outlook|live|msn|yahoo|ymail|y7mail|rocketmail|icloud|"
+    r"bigpond|optusnet|iinet|internode|westnet|ozemail|protonmail|fastmail|aol|gmx|tpg|telstra|dodo|"
+    r"aussiebb|iprimus|netspace|adam|exemail|zoho|mail|mac)"
+    r"\.(?:com|net|co|fm)(?:\.[a-z]{2})?|internode\.on\.net|proton\.me|pm\.me|me\.com)$",
     re.I,
 )
 # Only the groupings people write phone numbers in (04xx xxx xxx, 04xx xx xx xx,
-# 04 xxxx xxxx, unspaced, and the +61 forms). A looser "any separators" rule turned
-# the date range "04.11.2024 05.11.2024" into a mobile; statistics never start 04 or +61.
+# 04 xxxx xxxx, 04 xx xxx xxx, (04xx) xxx xxx, unspaced, and the +61 forms with or
+# without "(0)"). A looser "any separators" rule turned the date range
+# "04.11.2024 05.11.2024" into a mobile; statistics never start 04 or +61.
+# A number may follow a label ("Mob-", "Ph.") but not a digit and a separator
+# ("1,0412..." is a figure); clean_text() repeats the pass so the second number of
+# a pair ("0412 345 678/0498 765 432") goes once the first has become a marker.
+_S = r"[ .\-   ]"
 _MOBILE_RE = re.compile(
-    r"(?<![\w.+,/-])(?:\+61[ .-]?|0)4"
-    r"(?:\d{2}[ .-]?\d{3}[ .-]?\d{3}|\d{2}[ .-]\d{2}[ .-]\d{2}[ .-]\d{2}|[ .-]?\d{4}[ .-]?\d{4})(?!\w)"
-    r"|(?<![\w.+,/-])61[ .-]4\d{2}[ .-]\d{3}[ .-]\d{3}(?!\w)"
+    rf"(?<![\w+])(?<!\d[.,/\-])(?:\+61{_S}?(?:\(0\){_S}?)?|0)4"
+    rf"(?:\d{{2}}{_S}?\d{{3}}{_S}?\d{{3}}|\d{{2}}{_S}\d{{2}}{_S}\d{{2}}{_S}\d{{2}}|{_S}?\d{{4}}{_S}?\d{{4}}"
+    rf"|{_S}\d{{2}}{_S}\d{{3}}{_S}\d{{3}})(?!\w)"
+    rf"|(?<![\w+])(?<!\d[.,/\-])61{_S}4\d{{2}}{_S}\d{{3}}{_S}\d{{3}}(?!\w)"
+    rf"|\(04\d{{2}}\){_S}?\d{{3}}{_S}?\d{{3}}(?!\w)"
 )
 
 _KEYS = ("request_titles", "table_titles", "cells", "exclude_tables")
@@ -146,8 +154,10 @@ class PiiScreen:
         if "@" in out:
             out = _EMAIL_RE.sub(_email, out)
         if "4" in out:
-            out, n = _MOBILE_RE.subn(MOBILE_MARK, out)
-            if n:
+            while True:  # again: a marker in front frees the second number of a pair
+                out, n = _MOBILE_RE.subn(MOBILE_MARK, out)
+                if not n:
+                    break
                 self.counts["mobile_removed"] += n
         return out
 
@@ -191,7 +201,11 @@ class PiiScreen:
             if isinstance(v, str) and v.strip() and cell_key(v) in keys:
                 self._matched.add(("cells", f"{table_id}:{cell_key(v)}"))
                 # same text in any case and with any run of whitespace
-                pats.append(re.compile(r"\s+".join(re.escape(w) for w in v.split()), re.I))
+                # and with any punctuation or underscore between its words: build_facts
+                # turns a header "Smith, J." into the measure "Smith J"
+                words = [w for w in re.split(r"[\W_]+", v) if w]
+                if words:
+                    pats.append(re.compile(r"[\W_]+".join(re.escape(w) for w in words), re.I))
         self._cell_res[table_id] = pats
 
     def clean_cell(self, table_id: str | None, value: Any) -> Any:

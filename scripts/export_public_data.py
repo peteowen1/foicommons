@@ -59,6 +59,9 @@ CHECK_NAMES = {"text_layer": "text layer", "ocr": "OCR", "ab_agree": "two readin
 ARITHMETIC = {"row sums", "column totals"}
 
 
+UNFINISHED_MARKER = ".export_unfinished"
+
+
 class ChecksMissing(RuntimeError):
     """A listed table has no row in verify_report.csv, so what was checked cannot be stated."""
 
@@ -422,6 +425,11 @@ def export_public(
 ) -> dict[str, Any]:
     screen = PiiScreen.load(pii_list)
     out_dir.mkdir(parents=True, exist_ok=True)
+    # Present from the first write until every check has passed. publish_public_r2.py refuses to
+    # upload while it exists: an export that stopped part-way, or whose suppression list did not
+    # fully match, has left unscreened files in out_dir.
+    unfinished = out_dir / UNFINISHED_MARKER
+    unfinished.write_text("export started and did not finish cleanly; do not publish\n", encoding="utf-8")
     csv_out = out_dir / "verified_csv"
     ds_out = out_dir / "datasets"
     csv_out.mkdir(parents=True, exist_ok=True)
@@ -864,6 +872,8 @@ def export_public(
         screen.require_all_matched()
     elif screen.unmatched():
         print(f"WARNING (--allow-unmatched): listed entries that matched nothing: {screen.unmatched()}")
+    if not screen.unmatched():  # under --allow-unmatched the marker stays: look, do not publish
+        unfinished.unlink()
     return manifest
 
 

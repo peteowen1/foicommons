@@ -70,3 +70,12 @@ def test_force_on_a_subset_keeps_the_rest_of_the_record(tree, monkeypatch):
     assert pub.main(["--no-csvs", "--force"]) == 0
     assert calls and all(not c.startswith(("datasets/", "verified_csv/")) for c in calls)
     assert record(tree) == full
+
+
+def test_an_unfinished_export_is_never_uploaded(tree, monkeypatch, capsys):
+    calls = patch_upload(monkeypatch)
+    (tree / pub.UNFINISHED_MARKER).write_text("x", encoding="utf-8")
+    assert pub.main([]) == 1
+    assert calls == [] and "nothing was uploaded" in capsys.readouterr().err
+    (tree / pub.UNFINISHED_MARKER).unlink()
+    assert pub.main([]) == 0 and calls

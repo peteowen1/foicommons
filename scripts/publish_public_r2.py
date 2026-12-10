@@ -23,6 +23,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 PUBLIC_DIR = ROOT / "data" / "public"
+UNFINISHED_MARKER = ".export_unfinished"  # written by export_public_data.py; same name there
 UPLOAD_STATE = ROOT / "data" / "public" / ".r2_uploaded_sha256.json"
 
 CONTENT_TYPES = {
@@ -128,6 +129,11 @@ def main(argv: list[str] | None = None) -> int:
         print("ERROR: CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_R2_TOKEN (or CLOUDFLARE_API_TOKEN) are required", file=sys.stderr)
         return 2
 
+    if (PUBLIC_DIR / UNFINISHED_MARKER).exists():
+        print(f"ERROR: {PUBLIC_DIR / UNFINISHED_MARKER} exists: the last export stopped part-way or failed its "
+              "personal-information check, so these files may be unscreened. Rerun scripts/export_public_data.py "
+              "until it completes; nothing was uploaded.", file=sys.stderr)
+        return 1
     files = collect_files(PUBLIC_DIR, include_csvs=not args.no_csvs)
     if not files:
         print("ERROR: no public artifacts found in data/public/. Run scripts/export_public_data.py first.", file=sys.stderr)
