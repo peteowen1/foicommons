@@ -90,11 +90,12 @@ Living queue for foicommons. Read this first. Last updated 11 December 2026. His
     `pydantic`, `pdfplumber` and `bs4`, which no single local Python has. Done when: a push workflow runs
     `pytest tests` with the needed packages and is green.
 14. OPEN **Personal information: what the two name scans cannot see.** Second scan done 11 December
-    (`scripts/pii_name_scan.py`; 65 values withheld and uploaded, record in `data/pii/REMOVED-2026-12-11.md`,
-    decision in `docs/DECISIONS.md`). Still unscanned: one-word names, and names made only of ordinary words
-    whose first name is not on the list. Both classing passes were single Sonnet passes, not re-checked.
-    Rerun the scan after any export that adds tables. Done when: a different method (a tagger over the
-    source page text, or a hand sample of 200 published titles) has been run once and its misses counted.
+    (`scripts/pii_name_scan.py` then `scripts/pii_name_batches.py`; 4,058 values classed, 74 withheld and
+    uploaded; record in `data/pii/REMOVED-2026-12-11.md`, decision in `docs/DECISIONS.md`). Still unseen:
+    one-word names, a first name and surname in separate columns, SURNAME/GIVEN ticket strings, names made
+    only of ordinary words. Both classing passes were single Sonnet passes, not re-checked. Rerun the scan
+    after any export that adds tables. Done when: a different method (a tagger over the source page text,
+    or a hand sample of 200 published titles) has been run once and its misses counted.
 15. OPEN **Published names still say "verified" for everything** (10 December): the file
     `verified_facts.parquet` and the total `verified_facts` (221,314) include facts from the 583 unchecked
     datasets and 75 quality-gated tables. Renaming breaks the blog page. Done when: agreed with the ITG
