@@ -36,7 +36,7 @@ const SUMMARY = {
 phase('Sample')
 const sampled = await agent(
   `${ID}\nRun exactly this command from C:/dev/foicommons and report its printed output, nothing else:\n` +
-  `python -P scripts/review_samples.py ${seed}\nThe command writes the two sample files; do not create or edit anything else.`,
+  `python3 -P scripts/review_samples.py ${seed}\nThe command writes the two sample files; do not create or edit anything else.`,
   // Default type, not Explore: the command writes data/reviews/sample_*_<seed>.json, and Explore agents refuse
   // to write (seed 16, 11 Nov 2026: every checker then found no input). One short command stays well under the
   // default type's ~55k starting context and Haiku's ~65k compaction point.
