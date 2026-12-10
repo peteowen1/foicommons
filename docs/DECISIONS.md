@@ -64,3 +64,9 @@ Decisions for foicommons, newest first. Queue: `docs/NEXT-STEPS.md`.
   `data/public/.export_unfinished` until every check has passed and the publisher refuses to upload while
   it exists. Found by the second code review: a mistyped suppression id used to fail the export only after
   the unscreened files were written.
+- **`verified_facts.parquet` keeps its name; each fact says whether a check ran** (Pete, 11 December 2026).
+  Renaming the file or the `verified_facts` total would break the blog page, so the file gained two
+  columns, `checks_run` and `checked` (true when at least one check tested the fact's source table), and
+  the totals gained `checked_facts` (215,769 of 221,314; the other 5,545 are in 227 tables no check could
+  test). The flag is per source table; a dataset's tier uses the checks common to all its pages, so the
+  two counts differ slightly (5,217 facts sit in "unchecked" datasets).

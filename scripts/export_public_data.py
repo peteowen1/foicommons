@@ -559,6 +559,7 @@ def export_public(
         ).fetchone()[0] > 0
         n_facts_total = 0
         n_verified_facts = 0
+        n_checked_facts = 0
         if has_facts:
             n_facts_total = int(con.execute("SELECT COUNT(*) FROM facts").fetchone()[0])
             # every text column of facts except the ids goes through the screen
@@ -572,7 +573,13 @@ def export_public(
             fact_replace = ", ".join(f'pii_fact(table_id, "{c}") AS "{c}"' for c in fact_text_cols)
             con.execute(f"""
                 COPY (
-                    SELECT * REPLACE ({fact_replace}) FROM facts
+                    SELECT * REPLACE ({fact_replace}),
+                           -- the file and total are named "verified", but a table passes when every
+                           -- check that could run passed, and for some tables none could. These two
+                           -- columns say, per fact, what was tested on its source table.
+                           COALESCE(checks_run(table_id), '') AS checks_run,
+                           COALESCE(checks_run(table_id), '') <> '' AS checked
+                    FROM facts
                     WHERE layout = 'checked' AND check_status LIKE 'pass%'
                       AND table_id NOT IN {excluded_sql}
                 ) TO '{(out_dir / 'verified_facts.parquet').as_posix()}' (FORMAT PARQUET, COMPRESSION ZSTD)
@@ -580,6 +587,10 @@ def export_public(
             n_verified_facts = int(con.execute(
                 "SELECT COUNT(*) FROM facts WHERE layout = 'checked' AND check_status LIKE 'pass%' "
                 f"AND table_id NOT IN {excluded_sql}"
+            ).fetchone()[0])
+            n_checked_facts = int(con.execute(
+                "SELECT COUNT(*) FROM facts WHERE layout = 'checked' AND check_status LIKE 'pass%' "
+                f"AND table_id NOT IN {excluded_sql} AND COALESCE(checks_run(table_id), '') <> ''"
             ).fetchone()[0])
 
         # 2. Fetch ONLY Verified vision tables for the public explorer (retires legacy pdfplumber!)
@@ -823,6 +834,7 @@ def export_public(
             "raw_tables": n_tables_all,
             "facts_total": n_facts_total,
             "verified_facts": n_verified_facts,
+            "checked_facts": n_checked_facts,
             "verified_source_tables": len(raw_verified) - len(quarantined),
             # listed = verified + unchecked; a page that labels its whole list should read listed_datasets
             "verified_datasets": sum(1 for t in slim_catalog if t["tier"] == "verified"),

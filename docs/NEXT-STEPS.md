@@ -12,7 +12,7 @@ Living queue for foicommons. Read this first. Last updated 11 December 2026. His
   run used Gemini triage and vision over the scanned archive (commits `856cb41` to `b5d1022`).
   Rebuild: `python -P scripts/build_catalogue.py` then `python -P scripts/build_facts.py`.
 - **Phase 3 publish: live.** `scripts/export_public_data.py` (verified tables only, personal-information
-  screen) then `scripts/publish_public_r2.py`; 5,723 datasets and 221,314 verified facts on
+  screen) then `scripts/publish_public_r2.py`; 5,723 datasets and 221,314 facts (215,769 from a table where a check ran; `checked` column) on
   data.inthegame.blog/foicommons (10 December). The repo is public.
 - **Backup: local only.** `data/backup/foicommons_extract_2026-12-10.tar.gz` (extract + catalogue). The
   GitHub release `extract-backup` is an empty draft: its archives were publicly downloadable once the repo
@@ -95,7 +95,3 @@ Living queue for foicommons. Read this first. Last updated 11 December 2026. His
     only of ordinary words. Both classing passes were single Sonnet passes, not re-checked. Rerun the scan
     after any export that adds tables. Done when: a different method (a tagger over the source page text,
     or a hand sample of 200 published titles) has been run once and its misses counted.
-14. OPEN **Published names still say "verified" for everything** (10 December): the file
-    `verified_facts.parquet` and the total `verified_facts` (221,314) include facts from the 583 unchecked
-    datasets and 75 quality-gated tables. Renaming breaks the blog page. Done when: agreed with the ITG
-    session and renamed, or a `checked` flag is added per fact.

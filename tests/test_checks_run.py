@@ -71,3 +71,11 @@ def test_every_tier_the_export_writes_is_known_to_the_repo_web_page():
     for tier in ("verified", "unchecked"):
         assert f't.tier === "{tier}"' in page and f"{tier}: " in page   # a badge and a sort rank
     assert "arithmetic sum checks;" not in page
+
+
+def test_facts_file_says_per_fact_whether_a_check_ran():
+    # verified_facts.parquet keeps its name (the blog reads it), so each row carries what was tested
+    src = (Path(ex.__file__)).read_text(encoding="utf-8")
+    assert "COALESCE(checks_run(table_id), '') AS checks_run" in src
+    assert "COALESCE(checks_run(table_id), '') <> '' AS checked" in src
+    assert '"checked_facts": n_checked_facts' in src
