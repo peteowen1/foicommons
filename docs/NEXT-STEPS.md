@@ -19,11 +19,11 @@ sessions: `docs/backlog/journal-2026-10.md`. Decisions and things deliberately n
 
 ## Needs Pete
 
-- [ ] OPEN **Personal-information second pass** (Pete, 10 December 2026: class them, leave published meanwhile).
-  50 values were classed UNCLEAR (162 occurrences: named people with no role shown). Read the source
-  context for each, class it private or not, add the private ones to `data/pii/suppressions.json`,
-  re-export and publish. List: `vault/reviews/agy-review-2026-12-10/foi-personal-info-classified.md`.
-  The scan only sees names written with an honorific.
+- DONE 10 December 2026: personal-information second pass. The 162 occurrences first classed UNCLEAR were
+  re-read with wider context: 149 are officials, organisations or public figures and stay; Pete chose to
+  withhold the other 17 (12 request titles, 1 table title, 1 cell and its 2 fact rows). Live and checked.
+  Still not covered: a name written without an honorific was never scanned, and the second pass was a
+  single Sonnet pass. Local record: `data/pii/REMOVED-2026-12-10.md`.
 - DONE 10 December 2026: personal-information screen live. `scripts/pii_screen.py` runs inside
   `scripts/export_public_data.py`; the export refuses to run without `data/pii/suppressions.json`
   (ids only, not in git: the repo is public) and fails when a listed entry matches nothing. 77 cells
