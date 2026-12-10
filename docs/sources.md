@@ -100,7 +100,8 @@ Blocks not described elsewhere in this file:
 - `https://data.gov.au/robots.txt` (HTTP 200) reads `User-agent: *`, `Disallow: /`, `Allow: /data/api/`.
   The three workbooks the script downloads are under `/data/dataset/.../download/`, which that file
   disallows. The script was written and run (9 December locally, 10 December from GitHub Actions) without
-  this check. OPEN: Pete to decide (queue item 15). Until then do not run the script.
+  this check. Pete allowed these three downloads as an exception on 10 December (`docs/DECISIONS.md`).
+  The API (`/data/api/3/action/package_show`) lists the workbooks but does not serve their contents.
 - Terms of use not read: UNVERIFIED. The dataset page states CC BY 3.0 AU.
 - Fixed 10 December: project User-Agent, 3 s between the three downloads, workbooks saved as received
   under `data/raw/oaic-scorecard/<date>/`, and the refresh stops if the workbook does not add up.

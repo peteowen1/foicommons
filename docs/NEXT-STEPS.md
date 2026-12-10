@@ -92,9 +92,10 @@ Living queue for foicommons. Read this first. Last updated 10 December 2026. His
 14. OPEN **Personal information: names without an honorific were never scanned** (10 December). The scan
     matched Mr, Mrs, Ms, Miss and Dr only. Done when: a second scan method has been run over the published
     text and its hits classed. Record of what is withheld so far: `data/pii/REMOVED-2026-12-10.md`.
-15. OPEN **OAIC refresh and data.gov.au robots.txt** (found 10 December). robots.txt disallows everything
-    except `/data/api/`; the script downloads three workbooks from `/data/dataset/.../download/`
-    (`docs/sources.md`). Next scheduled run 1 February 2027. Done when: Pete has chosen (switch the schedule
-    off and fetch by hand, find an API route, or ask data.gov.au) and the workflow matches. The new
-    part-year cross-check has never run on the real 2025-26 workbook; expect to tune it on first use.
-
+15. OPEN **Published names still say "verified" for everything** (10 December): the file
+    `verified_facts.parquet` and the total `verified_facts` (221,314) include facts from the 583 unchecked
+    datasets and 75 quality-gated tables. Renaming breaks the blog page. Done when: agreed with the ITG
+    session and renamed, or a `checked` flag is added per fact.
+16. OPEN **Blog FOI wording is merged to inthegame-blog `dev` (PR 1556, `ccb18ed`) but not deployed.** The
+    live page still says "100% OCR + arithmetic checked" until Pete promotes `dev`. Done when: the live page
+    shows the new text; check then that OAIC and Royal Australian Mint (0 verified) still appear.

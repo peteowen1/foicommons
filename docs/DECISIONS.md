@@ -46,3 +46,8 @@ Decisions for foicommons, newest first. Queue: `docs/NEXT-STEPS.md`.
 - **Datasets no check tested stay public as "unchecked"** (Pete, 10 December 2026). 583 of 5,723; not
   delisted, because 197 of them carry 4,432 facts. `tier` is "unchecked" in the catalogue and
   'vision_unchecked' in `tables.parquet`.
+- **OAIC scorecard downloads from data.gov.au continue, as a stated exception to the robots.txt rule**
+  (Pete, 10 December 2026). robots.txt there disallows every path but `/data/api/`, and the API lists the
+  three workbooks without serving their contents. The exception covers these three CC BY files only,
+  four times a year, with the project User-Agent and 3 s between requests. It is not a precedent for any
+  other source.
