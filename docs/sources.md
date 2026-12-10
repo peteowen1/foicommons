@@ -85,3 +85,12 @@ Blocks not described elsewhere in this file:
 - `service02.afca.org.au`: HTTP 403 on 2026-10-07 (challenge / access denied page); first URL `https://service02.afca.org.au/CaseFiles/FOSSIC/629909.pdf`
 - `www.awm.gov.au`: HTTP 429 on 2026-10-07 (429 rate limited); first URL `https://www.awm.gov.au/sites/default/files/2025-26-21-combined_0.pdf`
 - `www.ndis.gov.au`: HTTP 403 on 2026-10-08 (challenge / access denied page); first URL `https://www.ndis.gov.au/olddisability-related-health-supports`
+
+## ANAO performance audit listing (`scripts/fetch_anao_audits.py`), checked 10 December 2026
+
+- `https://www.anao.gov.au/robots.txt` (HTTP 200): the standard Drupal file. No `Crawl-delay`, and nothing
+  disallows `/pubs/performance-audit`. Terms of use page not read: UNVERIFIED.
+- The listing answered HTTP 200 to the project User-Agent from the laptop on 10 December. The same day a
+  GitHub Actions runner got a read timeout on the first request (run 48495456522), when the script still
+  sent a browser User-Agent and waited 0.8 s between pages. Both fixed that day: project User-Agent, 3 s
+  between requests, stop on 403 or 429.

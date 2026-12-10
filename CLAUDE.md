@@ -37,3 +37,13 @@ Raw data, PDFs and manifests stay under `data/` (gitignored). CSV only, no RDS, 
   reports in `data/reviews/haiku_*_<seed>.md`). Verify a finding before fixing it: reports have overstated twice.
 - Long runs: launch detached (`Invoke-CimMethod Win32_Process Create`), since `nohup` dies with the Claude
   session; check with `tasklist | grep Rscript`. `extract_tables.py --workers 8` max (12 ran out of memory).
+- Public export: run `scripts/export_public_data.py` with the Windows Store Python (`python3`, DuckDB 2.0.0).
+  `catalogue.duckdb` was written by it and `C:\Python313\python.exe` (DuckDB 1.5.5) cannot open the file.
+  The export refuses to run without `data/pii/suppressions.json` (ids only, never in git: the repo is public).
+- `publish_public_r2.py` only uploads. After any export that drops tables, list the bucket and delete what
+  is no longer produced: `python -P scripts/delete_stale_r2.py <key list>` (dry run without `--yes`).
+  612 retired files stayed public until 10 December 2026 because nothing did this.
+- A table can link to several requests (1,716 do). The exporter takes the earliest release date; before
+  10 December 2026 it took an arbitrary one and `tables.parquet` changed from run to run.
+- Never attach data to a GitHub release here. The repo is public, so a published release is public, and a
+  draft did not cut off an already-fetched download link (10 December 2026).

@@ -15,6 +15,7 @@ import datetime as dt
 import json
 import re
 import time
+import urllib.error
 import urllib.request
 from pathlib import Path
 from typing import Any
@@ -27,7 +28,10 @@ ROOT = Path(__file__).resolve().parent.parent
 PUBLIC_DIR = ROOT / "data" / "public"
 BASE_URL = "https://www.anao.gov.au"
 LIST_URL = f"{BASE_URL}/pubs/performance-audit?page={{page}}"
-UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+# CLAUDE.md politeness rules: the project User-Agent (never a browser string), at most one
+# request per 3 seconds per host, and stop the source on 403/429 instead of retrying.
+UA = "foicommons-archiver/0.1 (personal research archive)"
+MIN_DELAY_S = 3.0
 
 REPORT_RE = re.compile(r"Auditor-General\s+Report\s+No\.?\s*(\d+)\s+of\s+(\d{4}[–-]\d{2})", re.I)
 DATE_RE = re.compile(r"Published:\s*(?:[A-Za-z]+\s+)?(\d{1,2}\s+[A-Za-z]+\s+\d{4})", re.I)
@@ -40,9 +44,16 @@ def fetch_page_html(page: int) -> str:
         try:
             with urllib.request.urlopen(req, timeout=25) as resp:
                 return resp.read().decode("utf-8", errors="replace")
+        except urllib.error.HTTPError as exc:
+            if exc.code in (403, 429):
+                raise RuntimeError(f"ANAO returned HTTP {exc.code} for {url}: stopping this source (not retried)") from exc
+            if attempt < 3:
+                time.sleep(MIN_DELAY_S * (2**attempt))
+                continue
+            raise
         except Exception:
             if attempt < 3:
-                time.sleep(1.5 * (2**attempt))
+                time.sleep(MIN_DELAY_S * (2**attempt))
                 continue
             raise
     raise RuntimeError(f"Failed fetching ANAO listing page {page}")
@@ -133,7 +144,7 @@ def main(argv: list[str] | None = None) -> int:
             if r["url"] not in seen:
                 seen.add(r["url"])
                 audits.append(r)
-        time.sleep(0.8)
+        time.sleep(MIN_DELAY_S)
 
     audits.sort(key=lambda x: (x["published_date"] or "", x["report_no"] or 0), reverse=True)
     by_fy: dict[str, int] = {}
