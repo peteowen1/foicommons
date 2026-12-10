@@ -134,10 +134,14 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
     prev_hashes: dict[str, str] = {}
-    if UPLOAD_STATE.exists() and not args.force:
+    # Always load the record, also under --force: --force decides what to upload, not what is remembered.
+    # (Before 10 December 2026 `--no-csvs --force` rewrote the record with only the 12 files it uploaded,
+    # so the next full run wanted to upload all 11,458 again.)
+    if UPLOAD_STATE.exists():
         try:
             prev_hashes = json.loads(UPLOAD_STATE.read_text(encoding="utf-8"))
-        except Exception:
+        except (OSError, ValueError) as exc:
+            print(f"WARNING: upload record {UPLOAD_STATE} unreadable ({exc}); every file will be uploaded", file=sys.stderr)
             prev_hashes = {}
 
     to_upload: list[tuple[Path, str, str]] = []
@@ -154,24 +158,49 @@ def main(argv: list[str] | None = None) -> int:
 
     uploaded = 0
     failed = 0
-    with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, args.workers)) as pool:
-        futs = {
-            pool.submit(upload_one, account_id, token, args.bucket, args.prefix, p, rel): (rel, dig)
-            for p, rel, dig in to_upload
-        }
-        for fut in concurrent.futures.as_completed(futs):
-            rel, dig = futs[fut]
-            try:
-                _, nbytes = fut.result()
-                new_hashes[rel] = dig
-                uploaded += 1
-                if uploaded % 100 == 0 or uploaded == len(to_upload) or not rel.startswith("verified_csv/"):
-                    print(f"  [{uploaded}/{len(to_upload)}] OK {rel} ({nbytes:,} B)")
-            except Exception as exc:
-                failed += 1
-                print(f"  FAIL {rel}: {exc}", file=sys.stderr)
 
-    UPLOAD_STATE.write_text(json.dumps(new_hashes, indent=2, sort_keys=True), encoding="utf-8")
+    def save_state() -> None:
+        tmp = UPLOAD_STATE.with_suffix(".tmp")
+        tmp.write_text(json.dumps(new_hashes, indent=2, sort_keys=True), encoding="utf-8")
+        tmp.replace(UPLOAD_STATE)
+
+    def upload_retry(p: Path, rel: str) -> tuple[str, int]:
+        # 230 of 5,729 uploads failed on the first try on 10 December 2026 and all passed on a rerun
+        for attempt in range(3):
+            try:
+                return upload_one(account_id, token, args.bucket, args.prefix, p, rel)
+            except Exception:
+                if attempt == 2:
+                    raise
+                time.sleep(2 * (attempt + 1))
+        raise AssertionError("unreachable")
+
+    # Data files first, then the index files that point at them (manifest, catalogue, parquet), and the
+    # index files only if every data file went up: a reader never sees an index ahead of its data.
+    is_data = lambda rel: rel.startswith(("verified_csv/", "datasets/"))  # noqa: E731
+    phases = [[t for t in to_upload if is_data(t[1])], [t for t in to_upload if not is_data(t[1])]]
+    for n_phase, batch in enumerate(phases):
+        if n_phase == 1 and failed:
+            print(f"  {failed} data files failed: index files NOT uploaded ({len(batch)} held back). Rerun to finish.",
+                  file=sys.stderr)
+            break
+        with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, args.workers)) as pool:
+            futs = {pool.submit(upload_retry, p, rel): (rel, dig) for p, rel, dig in batch}
+            for fut in concurrent.futures.as_completed(futs):
+                rel, dig = futs[fut]
+                try:
+                    _, nbytes = fut.result()
+                    new_hashes[rel] = dig
+                    uploaded += 1
+                    if uploaded % 100 == 0 or uploaded == len(to_upload) or not rel.startswith("verified_csv/"):
+                        print(f"  [{uploaded}/{len(to_upload)}] OK {rel} ({nbytes:,} B)")
+                    if uploaded % 200 == 0:
+                        save_state()   # a killed run keeps what it finished; the rerun uploads only the rest
+                except Exception as exc:
+                    failed += 1
+                    print(f"  FAIL {rel}: {exc}", file=sys.stderr)
+
+    save_state()
     print(f"Done: {uploaded} uploaded, {failed} failed.")
     return 1 if failed else 0
 

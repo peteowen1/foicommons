@@ -12,15 +12,15 @@ Living queue for foicommons. Read this first. Last updated 10 December 2026. His
   run used Gemini triage and vision over the scanned archive (commits `856cb41` to `b5d1022`).
   Rebuild: `python -P scripts/build_catalogue.py` then `python -P scripts/build_facts.py`.
 - **Phase 3 publish: live.** `scripts/export_public_data.py` (verified tables only, personal-information
-  screen) then `scripts/publish_public_r2.py`; 5,723 datasets and 223,161 verified facts on
+  screen) then `scripts/publish_public_r2.py`; 5,723 datasets and 221,314 verified facts on
   data.inthegame.blog/foicommons (10 December). The repo is public.
 - **Backup: local only.** `data/backup/foicommons_extract_2026-12-10.tar.gz` (extract + catalogue). The
   GitHub release `extract-backup` is an empty draft: its archives were publicly downloadable once the repo
   went public, so they were deleted on 10 December (Pete) and saved to `data/backup/`. Do not upload an
   archive to a release on this repo (`docs/rights.md`).
 - **Analysis**: `analyses/jobseeker-deaths/` (`rebuild.py`, 20 asserted figures).
-- **Checks**: Haiku check squad after each chunk of work (see `CLAUDE.md`). Last run: seed 18, 11 November.
-  Not run since the 8-10 December extraction.
+- **Checks**: Haiku check squad after each chunk of work (see `CLAUDE.md`). Last run: seed 19, 10 December.
+  Seed 19 run 10 December on the 8-10 December extraction.
 
 ## Needs Pete
 
@@ -50,12 +50,12 @@ Living queue for foicommons. Read this first. Last updated 10 December 2026. His
    Seeds 17 and 18 and the Sonnet naming pilot: `docs/backlog/journal-2026-11.md`. Text-layer measures are
    leads, not labels; they publish as unchecked machine labels (`docs/DECISIONS.md`) and the public explorer
    shows verified vision tables only.
-3. OPEN **Review the 8-10 December extraction.** 27 commits (Gemini triage, vision extractor, v2 exporter,
-   OAIC and ANAO harvesters) went to `dev` with no review and no check-squad run. Done when: the squad has
-   run on the new catalogue, and a reviewer has read `transcribe_vision.py`, `extract_pdf_chunks.py` and the
-   two harvesters. Known already: raw vision responses are not saved before parsing; the public notice says
-   every dataset "passed arithmetic checks" when a table passes if every check that ran passed
-   (`vault/reviews/agy-review-2026-12-10/awards-foi-web.md`, single pass).
+3. OPEN **Act on the 10 December extraction review** (`docs/reviews/2026-12-10-extraction-review.md`).
+   Reviewed and check squad seed 19 run; fixed that day: `checks_run` on every public table, honest notice,
+   row-counter columns, publisher. Open, in order: (a) Pete: delist the 583 datasets no check tested?
+   (b) OCR check is not positional and is the only check on about 2,844 datasets; (c) repair prompt shows the
+   failing sum; (d) save raw model responses; (e) placeholder-header tables; (f) harvester floors (ANAO, OAIC);
+   (g) hand-typed featured numbers. Done when: each is fixed or dropped with a reason in `docs/DECISIONS.md`.
 4. OPEN **Small data fixes**:
    WGEA registry URL points at its IPS page
    (62 "documents" are mostly annual reports): point it at the disclosure-log section; open from squad run 12:

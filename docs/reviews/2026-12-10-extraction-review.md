@@ -1,4 +1,4 @@
-Status as at 2026-12-10: live. Findings open; nothing here is fixed yet unless a line says so.
+Status as at 2026-12-10: live. Section D lists what was fixed the same day; everything else is open.
 
 # Review of the 8-10 December extraction code (10 December 2026)
 
@@ -70,3 +70,45 @@ Reports: `data/reviews/haiku_*_19.md` (not in git). 20 check-passed facts compar
 value right 13, wrong 2, could not read the page 5. 40 text-layer facts: value right 39, wrong 1.
 Measure labels are mostly vague in both groups. Catalogue: 631 blank titles, 237 unparsed release dates,
 52 logs with no requests.
+
+## D. Fixed on 10 December (commit `eac5c72` and the one after it; live on the public site)
+
+Public data before and after (counts; fewer unsupported claims is better):
+
+| Measure | Before | After |
+|---|---|---|
+| Verified facts published | 223,161 | 221,314 |
+| Row-counter facts published as statistics | 1,847 in 100 tables | 0 |
+| Datasets stating which checks ran | 0 | 5,723 |
+| Datasets with an arithmetic check on every page | not stated | 1,771 |
+| Datasets where no check tested anything | not stated | 583 |
+
+Source: `data/public/quality_audit.json` (`datasets_by_checks_run`, `datasets_with_an_arithmetic_check`,
+`row_counter_columns_left_out_of_facts`) after `python3 -P scripts/build_facts.py` and
+`python3 -P scripts/export_public_data.py`; the before column is the copy in
+`data/pii/before_checksrun_2026-12-10/`.
+
+1. Check squad seed 19 found two "verified" facts that were row numbers (Treasury FOI 4416 p2 published
+   "score = 4" for item 4; a Sport Integrity log published its line number). `build_facts.py` now leaves out
+   a column whose cells each equal the one above plus 1 (4+ rows, not calendar years) and keeps the number
+   on the row's other facts as `column=value` in `other_dims`. Diff against the previous build: 6,424 facts
+   removed (all in logged columns, `data/catalogue/counter_columns.csv`), 13,964 gained only that text, no
+   other change.
+2. The public notice no longer says every dataset passed arithmetic checks. Each table and dataset carries
+   `checks_run`; a presence check with no numbers to test is not counted (A2, and the same gap in the
+   text-layer check, `vision_tools.py:381-392`).
+3. `publish_public_r2.py`: saves its record every 200 files, retries a failed upload, uploads index files
+   only after every data file is up (B5), and `--force` no longer shrinks the record. The first upload of
+   the day failed 230 of 5,729 files; the rerun passed all. Bucket compared with local afterwards by
+   checksum: 11,458 of 11,458 equal.
+4. ANAO harvester User-Agent and delay (B4, part).
+
+Still open from this work:
+- 583 datasets are listed as "verified" with no check that tested anything. Delisting is Pete's call.
+- Tables with placeholder headers (`col_a`, `col_2`): ID columns in them still publish as statistics.
+- `export_public_data.py` (stitching) reports `rows * (cols - 1)` as a dataset's fact count when it has no
+  facts. 12 published tables have none after the row-counter change.
+- The blog repeats the old claim: `inthegame-blog/foi/foi-app.js:254` and the 9 December consultancy post,
+  `index.qmd:15` (found by the ITG session; not changed).
+- A1, A3 to A7 and B1 to B3, B6, B7 are untouched.
+
