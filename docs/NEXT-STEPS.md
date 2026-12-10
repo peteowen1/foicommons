@@ -19,6 +19,25 @@ sessions: `docs/backlog/journal-2026-10.md`. Decisions and things deliberately n
 
 ## Needs Pete
 
+- [ ] OPEN **Personal-information second pass** (Pete, 10 December 2026: class them, leave published meanwhile).
+  50 values were classed UNCLEAR (162 occurrences: named people with no role shown). Read the source
+  context for each, class it private or not, add the private ones to `data/pii/suppressions.json`,
+  re-export and publish. List: `vault/reviews/agy-review-2026-12-10/foi-personal-info-classified.md`.
+  The scan only sees names written with an honorific.
+- DONE 10 December 2026: personal-information screen live. `scripts/pii_screen.py` runs inside
+  `scripts/export_public_data.py`; the export refuses to run without `data/pii/suppressions.json`
+  (ids only, not in git: the repo is public) and fails when a listed entry matches nothing. 77 cells
+  changed, no rows or columns removed. 612 files the exporter had stopped producing were deleted from
+  R2 with `scripts/delete_stale_r2.py` (the publisher only uploads). Record of what and why, local only:
+  `data/pii/REMOVED-2026-12-10.md`. Checked live: bucket equals `data/public` (11,458 objects), flagged
+  strings 0, deleted keys 404.
+- After any export that drops tables, list the bucket and delete what is no longer produced:
+  `python -P scripts/delete_stale_r2.py <key list>` (dry run without `--yes`).
+- Run the exporter with the Windows Store Python (`python3`, DuckDB 2.0.0): `catalogue.duckdb` was written
+  by it and `C:\Python313\python.exe` (DuckDB 1.5.5) cannot open the file.
+- The exporter picked an arbitrary request for the 1,716 tables linked to more than one request, so
+  `tables.parquet` changed from run to run (337 rows between two runs). Now ordered; fixed in the same change.
+
 - [ ] OPEN **Lodge the DSS FOI request**: `analyses/jobseeker-deaths/foi-request-draft.md`. Fill in the reply
   email; send direct to DSS or via Right to Know. Check `FOI@dss.gov.au` on the DSS FOI page first.
   No sign of it in Gmail as of 11 November (Hotmail not checked).

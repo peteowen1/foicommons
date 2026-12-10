@@ -25,16 +25,21 @@ import csv
 import hashlib
 import json
 import re
+import sys
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
 import duckdb
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))  # so `python -P` finds the sibling module
+from pii_screen import TITLE_MARK, PiiScreen  # noqa: E402
+
 ROOT = Path("C:/dev/foicommons")
 DATA = ROOT / "data"
 DEFAULT_DB = DATA / "catalogue" / "catalogue.duckdb"
 DEFAULT_OUT = DATA / "public"
+DEFAULT_PII_LIST = DATA / "pii" / "suppressions.json"
 
 ATTRIBUTION_NOTICE = (
     "Verified statistical datasets derived from Australian Commonwealth Freedom of Information "
@@ -325,7 +330,34 @@ def stitch_verified_records(records: list[dict[str, Any]]) -> tuple[list[dict[st
     return datasets, quarantined
 
 
-def export_public(db_path: Path, out_dir: Path) -> dict[str, Any]:
+def _sql_list(ids: set[str]) -> str:
+    """SQL IN-list of ids; ids are hex strings, checked so nothing else reaches the SQL."""
+    for i in ids:
+        if not re.fullmatch(r"[A-Za-z0-9_\-]+", i):
+            raise ValueError(f"suppression id is not a plain id: {i!r}")
+    return "(" + ", ".join(f"'{i}'" for i in sorted(ids)) + ")" if ids else "('')"
+
+
+def prune_stale(folder: Path, suffix: str, keep_ids: set[str]) -> int:
+    """Delete files an earlier export wrote that this export no longer produces.
+
+    Without this, a table that stopped qualifying (failed its check, quarantined, excluded
+    for personal information) stays in data/public and is still uploaded.
+    """
+    if not keep_ids:
+        raise RuntimeError(f"refusing to prune {folder}: this export produced no datasets")
+    n = 0
+    for p in folder.glob(f"*{suffix}"):
+        if p.stem not in keep_ids:
+            p.unlink()
+            n += 1
+    return n
+
+
+def export_public(
+    db_path: Path, out_dir: Path, pii_list: Path = DEFAULT_PII_LIST, allow_unmatched: bool = False
+) -> dict[str, Any]:
+    screen = PiiScreen.load(pii_list)
     out_dir.mkdir(parents=True, exist_ok=True)
     csv_out = out_dir / "verified_csv"
     ds_out = out_dir / "datasets"
@@ -334,6 +366,34 @@ def export_public(db_path: Path, out_dir: Path) -> dict[str, Any]:
 
     con = duckdb.connect(str(db_path), read_only=True)
     try:
+        # Personal-information screen (scripts/pii_screen.py): every text column below goes through it.
+        withheld_request_titles = {
+            r[0] for r in con.execute(
+                f"SELECT title FROM requests WHERE request_id IN {_sql_list(screen.request_titles)}"
+            ).fetchall() if r[0]
+        }
+
+        def lineage_title(text: Any) -> Any:
+            # request titles copied onto tables carry no request_id, so match on the text
+            if isinstance(text, str) and text in withheld_request_titles:
+                screen.counts["request_title_withheld_on_table"] += 1
+                return TITLE_MARK
+            return screen.clean_text(text)
+
+        V = "VARCHAR"
+        con.create_function("pii_text", screen.clean_text, [V], V)
+        con.create_function("pii_req_title", screen.request_title, [V, V], V, null_handling="special")
+        con.create_function("pii_tab_title", screen.table_title, [V, V], V, null_handling="special")
+        con.create_function("pii_lineage_title", lineage_title, [V], V)
+        con.create_function("pii_fact", screen.clean_cell, [V, V], V, null_handling="special")
+        excluded_sql = _sql_list(screen.exclude_tables)
+        # listed cells: read their text from the source CSVs before the fact rows are screened
+        for tid, csv_path in con.execute(
+            f"SELECT table_id, csv_path FROM tables WHERE table_id IN {_sql_list(set(screen.cells))}"
+        ).fetchall():
+            # an unreadable CSV resolves nothing; require_all_matched() then fails the export
+            screen.resolve_cells(tid, *read_full_csv(ROOT / (csv_path or "").replace("\\", "/")))
+
         # 1. Typed Parquet exports (ZSTD compressed, zero raw PDFs)
         con.execute(f"""
             COPY (
@@ -347,7 +407,8 @@ def export_public(db_path: Path, out_dir: Path) -> dict[str, Any]:
         con.execute(f"""
             COPY (
                 SELECT r.request_id, r.log_slug, l.agency_slug, a.agency,
-                       r.foi_reference, r.title, r.release_date_iso, r.decision_std,
+                       r.foi_reference, pii_req_title(r.request_id, r.title) AS title,
+                       r.release_date_iso, r.decision_std,
                        TRY_CAST(r.n_documents AS INTEGER) AS n_documents
                 FROM requests r
                 LEFT JOIN logs l ON r.log_slug = l.log_slug
@@ -362,10 +423,13 @@ def export_public(db_path: Path, out_dir: Path) -> dict[str, Any]:
                     SELECT DISTINCT ON (doc_id) doc_id, doc_url
                     FROM document_sources
                     WHERE doc_url IS NOT NULL AND doc_url <> ''
+                    ORDER BY doc_id, doc_url
                 )
                 SELECT t.table_id, t.doc_id, t.method, t.pages,
                        TRY_CAST(t.table_n AS INTEGER) AS table_n,
-                       t.title, t.caption, t.units,
+                       pii_tab_title(t.table_id, t.title) AS title,
+                       pii_tab_title(t.table_id, t.caption) AS caption,
+                       pii_text(t.units) AS units,
                        TRY_CAST(t.n_rows AS INTEGER) AS n_rows,
                        TRY_CAST(t.n_cols AS INTEGER) AS n_cols,
                        t.check_status,
@@ -374,7 +438,8 @@ def export_public(db_path: Path, out_dir: Path) -> dict[str, Any]:
                          WHEN t.method = 'vision' THEN 'vision_flagged'
                          ELSE 'legacy_pdfplumber'
                        END AS trust_tier,
-                       tl.agency_slug, tl.agency, tl.foi_reference, tl.request_title,
+                       tl.agency_slug, tl.agency, tl.foi_reference,
+                       pii_lineage_title(tl.request_title) AS request_title,
                        tl.release_date_iso, du.doc_url
                 FROM tables t
                 LEFT JOIN (
@@ -382,8 +447,11 @@ def export_public(db_path: Path, out_dir: Path) -> dict[str, Any]:
                            table_id, agency_slug, agency, foi_reference,
                            request_title, release_date_iso
                     FROM table_lineage
+                    -- a table can link to several requests: pick one the same way every run
+                    ORDER BY table_id, release_date_iso NULLS LAST, request_id
                 ) tl ON t.table_id = tl.table_id
                 LEFT JOIN doc_urls du ON t.doc_id = du.doc_id
+                WHERE t.table_id NOT IN {excluded_sql}
                 ORDER BY trust_tier, tl.agency, t.table_id
             ) TO '{(out_dir / 'tables.parquet').as_posix()}' (FORMAT PARQUET, COMPRESSION ZSTD)
         """)
@@ -395,14 +463,25 @@ def export_public(db_path: Path, out_dir: Path) -> dict[str, Any]:
         n_verified_facts = 0
         if has_facts:
             n_facts_total = int(con.execute("SELECT COUNT(*) FROM facts").fetchone()[0])
+            # every text column of facts except the ids goes through the screen
+            fact_schema = con.execute("DESCRIBE facts").fetchall()
+            not_text = [r[0] for r in fact_schema if r[1] != "VARCHAR"]
+            if not_text:
+                raise RuntimeError(f"facts columns are not VARCHAR, so the screen cannot cover them: {not_text}")
+            fact_text_cols = [
+                r[0] for r in fact_schema if r[0] not in ("fact_id", "table_id", "check_status", "layout")
+            ]
+            fact_replace = ", ".join(f'pii_fact(table_id, "{c}") AS "{c}"' for c in fact_text_cols)
             con.execute(f"""
                 COPY (
-                    SELECT * FROM facts
+                    SELECT * REPLACE ({fact_replace}) FROM facts
                     WHERE layout = 'checked' AND check_status LIKE 'pass%'
+                      AND table_id NOT IN {excluded_sql}
                 ) TO '{(out_dir / 'verified_facts.parquet').as_posix()}' (FORMAT PARQUET, COMPRESSION ZSTD)
             """)
             n_verified_facts = int(con.execute(
-                "SELECT COUNT(*) FROM facts WHERE layout = 'checked' AND check_status LIKE 'pass%'"
+                "SELECT COUNT(*) FROM facts WHERE layout = 'checked' AND check_status LIKE 'pass%' "
+                f"AND table_id NOT IN {excluded_sql}"
             ).fetchone()[0])
 
         # 2. Fetch ONLY Verified vision tables for the public explorer (retires legacy pdfplumber!)
@@ -412,11 +491,14 @@ def export_public(db_path: Path, out_dir: Path) -> dict[str, Any]:
                        table_id, agency_slug, agency, portfolio, foi_reference,
                        request_title, release_date_iso
                 FROM table_lineage
+                -- a table can link to several requests: pick one the same way every run
+                ORDER BY table_id, release_date_iso NULLS LAST, request_id
             ),
             doc_urls AS (
                 SELECT DISTINCT ON (doc_id) doc_id, doc_url
                 FROM document_sources
                 WHERE doc_url IS NOT NULL AND doc_url <> ''
+                ORDER BY doc_id, doc_url
             ),
             fact_counts AS (
                 SELECT table_id, COUNT(*) AS n_facts
@@ -444,12 +526,20 @@ def export_public(db_path: Path, out_dir: Path) -> dict[str, Any]:
         raw_verified: list[dict[str, Any]] = []
         for raw in rows:
             rec = dict(zip(col_names, raw))
+            if screen.is_excluded(rec["table_id"]):
+                continue
+            rec["title"] = screen.table_title(rec["table_id"], rec["title"])
+            rec["caption"] = screen.table_title(rec["table_id"], rec["caption"])
+            rec["units"] = screen.clean_text(rec["units"])
+            rec["request_title"] = lineage_title(rec["request_title"])
             csv_rel = (rec["csv_path"] or "").replace("\\", "/")
             cols, body_rows = read_full_csv(ROOT / csv_rel) if csv_rel else ([], [])
             rec["agency_slug"] = rec["agency_slug"] or "unknown"
             rec["agency"] = rec["agency"] or rec["agency_slug"]
-            rec["cols"] = cols
-            rec["rows"] = body_rows
+            # header and body go through the same screen, so a repeated header row still
+            # equals the header when the stitcher looks for it
+            rec["cols"] = screen.clean_rows(rec["table_id"], [cols])[0]
+            rec["rows"] = screen.clean_rows(rec["table_id"], body_rows)
             raw_verified.append(rec)
 
         n_agencies = int(con.execute("SELECT COUNT(DISTINCT agency_slug) FROM table_lineage").fetchone()[0])
@@ -460,6 +550,11 @@ def export_public(db_path: Path, out_dir: Path) -> dict[str, Any]:
         con.close()
 
     datasets, quarantined = stitch_verified_records(raw_verified)
+    if not datasets:
+        raise RuntimeError(
+            f"export produced 0 datasets from {len(raw_verified)} verified tables "
+            "(source CSVs unreadable?): nothing written to datasets/ or verified_csv/, nothing pruned"
+        )
 
     # Write stitched CSVs + lazy per-dataset JSONs and build slim catalog
     # Load optional Gemini Flex dataset enrichments (plain-English takeaway + topics)
@@ -471,6 +566,10 @@ def export_public(db_path: Path, out_dir: Path) -> dict[str, Any]:
                 continue
             try:
                 rec = json.loads(line)
+                if isinstance(rec.get("takeaway"), str):
+                    rec["takeaway"] = screen.clean_text(rec["takeaway"])
+                if isinstance(rec.get("topics"), list):
+                    rec["topics"] = [screen.clean_text(t) for t in rec["topics"]]
                 if rec.get("id"):
                     enrichments[rec["id"]] = rec
             except Exception:
@@ -481,6 +580,11 @@ def export_public(db_path: Path, out_dir: Path) -> dict[str, Any]:
     for ds in datasets:
         cols = ds.pop("_cols")
         body_rows = ds.pop("_rows")
+        # A takeaway was written by a model that read the unscreened table. Where the table has
+        # a withheld title or cell, or its request title is withheld, drop the takeaway and topics.
+        if ds["request"] == TITLE_MARK or any(screen.is_listed_table(t) for t in ds["source_table_ids"]):
+            if enrichments.pop(ds["id"], None) is not None:
+                screen.counts["takeaway_dropped"] += 1
 
         # Write clean stitched CSV
         with (csv_out / f"{ds['id']}.csv").open("w", encoding="utf-8", newline="") as fh:
@@ -544,6 +648,11 @@ def export_public(db_path: Path, out_dir: Path) -> dict[str, Any]:
             "topics": (enrichments.get(ds["id"]) or {}).get("topics", []),
         })
 
+    # Remove files an earlier export wrote that this one no longer produces
+    live_ids = {t["id"] for t in slim_catalog}
+    pruned_csv = prune_stale(csv_out, ".csv", live_ids)
+    pruned_json = prune_stale(ds_out, ".json", live_ids)
+
     agencies_list = sorted(agency_stats.values(), key=lambda x: (-x["verified_datasets"], -x["facts"], x["agency"]))
 
     # Curated featured shelf (all verified, stitched, quality-gated)
@@ -574,6 +683,8 @@ def export_public(db_path: Path, out_dir: Path) -> dict[str, Any]:
         "stitched_logical_datasets": len(slim_catalog),
         "continuation_pages_collapsed": (len(raw_verified) - len(quarantined)) - len(slim_catalog),
         "legacy_pdfplumber_exposed_in_web_ui": 0,
+        "pii_screen": screen.public_report(),
+        "stale_files_pruned": {"verified_csv": pruned_csv, "datasets": pruned_json},
         "quarantined": quarantined,
     }
 
@@ -627,6 +738,14 @@ def export_public(db_path: Path, out_dir: Path) -> dict[str, Any]:
         f"stitched_datasets={len(slim_catalog)} (collapsed {quality_audit['continuation_pages_collapsed']} continuations) | "
         f"catalog_slim={len(slim_bytes)/1024:.0f} KB | featured={len(featured)} | agencies={len(agencies_list)}"
     )
+    rep = screen.public_report()
+    print(f"PII SCREEN | applied={rep['applied']} | list sizes={rep['list_sizes']}")
+    print(f"STALE FILES PRUNED | verified_csv={pruned_csv} datasets={pruned_json}")
+    if not allow_unmatched:
+        # raises: a listed entry that matched nothing protects nothing. Do not publish this tree.
+        screen.require_all_matched()
+    elif screen.unmatched():
+        print(f"WARNING (--allow-unmatched): listed entries that matched nothing: {screen.unmatched()}")
     return manifest
 
 
@@ -634,8 +753,12 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="Export v2 verified stitched FOI datasets + slim catalog")
     ap.add_argument("--db", type=Path, default=DEFAULT_DB)
     ap.add_argument("--out-dir", type=Path, default=DEFAULT_OUT)
+    ap.add_argument("--pii-list", type=Path, default=DEFAULT_PII_LIST,
+                    help="personal-information suppression list (ids only; see scripts/pii_screen.py)")
+    ap.add_argument("--allow-unmatched", action="store_true",
+                    help="do not fail when a listed id or cell key matched nothing")
     args = ap.parse_args(argv)
-    export_public(args.db, args.out_dir)
+    export_public(args.db, args.out_dir, args.pii_list, args.allow_unmatched)
     return 0
 
 
