@@ -55,7 +55,7 @@ Living queue for foicommons. Read this first. Last updated 10 December 2026. His
    row-counter columns, publisher. Open, in order: (a) the web page still says "100% OCR + arithmetic checked" and badges every row Verified:
    with the ITG session, awaiting Pete there; then make `verified_datasets` mean 5,140 (see `listed_datasets`);
    (b) OCR check is not positional and is the only check on about 2,844 datasets; (c) repair prompt shows the
-   failing sum; (d) save raw model responses; (e) placeholder-header tables; (f) harvester floors (ANAO, OAIC);
+   failing sum; (d) save raw model responses; (e) placeholder-header tables; (f) DONE 10 December: harvester floors and cross-checks (ANAO, OAIC);
    (g) hand-typed featured numbers. Done when: each is fixed or dropped with a reason in `docs/DECISIONS.md`.
 4. OPEN **Small data fixes**:
    WGEA registry URL points at its IPS page
@@ -92,3 +92,9 @@ Living queue for foicommons. Read this first. Last updated 10 December 2026. His
 14. OPEN **Personal information: names without an honorific were never scanned** (10 December). The scan
     matched Mr, Mrs, Ms, Miss and Dr only. Done when: a second scan method has been run over the published
     text and its hits classed. Record of what is withheld so far: `data/pii/REMOVED-2026-12-10.md`.
+15. OPEN **OAIC refresh and data.gov.au robots.txt** (found 10 December). robots.txt disallows everything
+    except `/data/api/`; the script downloads three workbooks from `/data/dataset/.../download/`
+    (`docs/sources.md`). Next scheduled run 1 February 2027. Done when: Pete has chosen (switch the schedule
+    off and fetch by hand, find an API route, or ask data.gov.au) and the workflow matches. The new
+    part-year cross-check has never run on the real 2025-26 workbook; expect to tune it on first use.
+

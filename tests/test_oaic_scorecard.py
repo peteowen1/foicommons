@@ -61,3 +61,46 @@ def test_parse_agency_workbook_splits_other_vs_total():
     assert ag["charges_notified_pct"] == 20.0
     assert ag["admin_cost_aud"] == 800000.0
     assert ag["cost_per_request_aud"] == 4000.0
+
+
+def _parsed(**over):
+    ag = {"granted_full_total": 20, "granted_part_total": 50, "refused_total": 30, "refused_other": 29,
+          "determined_total": 100, "determined_other": 95, "on_time_total": 80, "on_time_other": 75,
+          "late_up_to_30_total": 12, "late_over_30_total": 8}
+    ag.update(over)
+    totals = {"requests_total": 200, "requests_personal": 5, "requests_other": 195, "determined_total": 100,
+              "admin_cost_aud": 800000.0, "staff_years": 4.5}
+    return {"fy": "2024-25", "agencies": [ag], "totals": totals}
+
+
+def test_cross_checks_pass_on_a_workbook_that_adds_up():
+    hist = [{"fy": f"{y}", "total_requests": 1, "estimated_cost_aud": 1.0} for y in range(1982, 2024)]
+    hist.append({"fy": "2024-25", "total_requests": 200, "estimated_cost_aud": 800000.5})
+    mod.check_scorecard(_parsed(), hist, full_year=True)
+    mod.check_scorecard(mod.parse_agency_workbook(_make_sample_wb(), fy="2024-25"), None, full_year=True)
+
+
+def test_a_renamed_column_stops_the_refresh_instead_of_publishing_zeros():
+    import pytest
+    # "Access refused" renamed: every refusal parses as 0
+    with pytest.raises(mod.ScorecardCheckFailed, match="refused_total sums to 0"):
+        mod.check_scorecard(_parsed(refused_total=0, refused_other=0), None)
+    # "within statutory" renamed: on-time parses as 0, so every agency would publish as 100% late
+    with pytest.raises(mod.ScorecardCheckFailed, match="on-time 0"):
+        mod.check_scorecard(_parsed(on_time_total=0, on_time_other=0), None)
+    # the history workbook disagrees with the agency workbook
+    hist = [{"fy": f"{y}", "total_requests": 1, "estimated_cost_aud": 1.0} for y in range(1982, 2024)]
+    hist.append({"fy": "2024-25", "total_requests": 43456, "estimated_cost_aud": 800000.0})
+    with pytest.raises(mod.ScorecardCheckFailed, match="history says 43456"):
+        mod.check_scorecard(_parsed(), hist)
+
+
+def test_part_year_workbook_needs_no_cost_figures():
+    p = _parsed()
+    p["totals"].update(admin_cost_aud=0.0, staff_years=0.0)
+    mod.check_scorecard(p, None, full_year=False)
+
+
+def test_project_user_agent_and_delay():
+    assert mod.UA == "foicommons-archiver/0.1 (personal research archive)"
+    assert mod.MIN_DELAY_S >= 3

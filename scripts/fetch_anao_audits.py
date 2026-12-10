@@ -124,21 +124,20 @@ def parse_listing_html(html: str) -> list[dict[str, Any]]:
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="Harvest ANAO performance audit reports")
     ap.add_argument("--pages", type=int, default=8, help="Number of listing pages to fetch (10 audits/page)")
+    ap.add_argument("--allow-shrink", action="store_true",
+                    help="write even if this run found fewer audits than the file it replaces")
     args = ap.parse_args(argv)
 
     PUBLIC_DIR.mkdir(parents=True, exist_ok=True)
     audits: list[dict[str, Any]] = []
     seen: set[str] = set()
     for p in range(args.pages):
-        try:
-            html = fetch_page_html(p)
-        except Exception as exc:
-            if audits:
-                print(f"WARN: stopping after page {p-1} ({exc})")
-                break
-            raise
+        # a failed page stops the run with nothing written: a file cut short would replace a full one
+        html = fetch_page_html(p)
         rows = parse_listing_html(html)
         if not rows:
+            if p == 0:
+                raise RuntimeError("ANAO listing page 0 parsed to no audits: the page layout has probably changed")
             break
         for r in rows:
             if r["url"] not in seen:
@@ -147,6 +146,16 @@ def main(argv: list[str] | None = None) -> int:
         time.sleep(MIN_DELAY_S)
 
     audits.sort(key=lambda x: (x["published_date"] or "", x["report_no"] or 0), reverse=True)
+    unparsed = [a["url"] for a in audits if not a["report_no"] or not a["published_date"]]
+    if len(unparsed) > 0.2 * len(audits):
+        raise RuntimeError(f"{len(unparsed)} of {len(audits)} audits have no report number or date: layout change?")
+    target = PUBLIC_DIR / "anao_audits.json"
+    if target.exists() and not args.allow_shrink:
+        before = len(json.loads(target.read_text(encoding="utf-8")).get("audits", []))
+        if len(audits) < before:
+            # 10 Dec 2026: a --pages 1 test wrote 10 audits over a 50-audit file
+            raise RuntimeError(f"this run found {len(audits)} audits, the existing file has {before}: not written "
+                               f"(use more --pages, or --allow-shrink if the shorter list is intended)")
     by_fy: dict[str, int] = {}
     for a in audits:
         if a["fy"]:
@@ -161,9 +170,11 @@ def main(argv: list[str] | None = None) -> int:
         "by_fy": by_fy,
         "audits": audits,
     }
-    (PUBLIC_DIR / "anao_audits.json").write_text(json.dumps(payload, separators=(",", ":")), encoding="utf-8")
-    if audits:
-        pq.write_table(pa.Table.from_pylist(audits), PUBLIC_DIR / "anao_audits.parquet", compression="zstd")
+    tmp_j, tmp_p = PUBLIC_DIR / "anao_audits.json.tmp", PUBLIC_DIR / "anao_audits.parquet.tmp"
+    tmp_j.write_text(json.dumps(payload, separators=(",", ":")), encoding="utf-8")
+    pq.write_table(pa.Table.from_pylist(audits), tmp_p, compression="zstd")
+    tmp_j.replace(target)
+    tmp_p.replace(PUBLIC_DIR / "anao_audits.parquet")
 
     print(f"ANAO AUDITS OK | count={len(audits)} | by_fy={by_fy} | latest={audits[0]['published_date'] if audits else ''} ({audits[0]['title'][:60] if audits else ''})")
     return 0

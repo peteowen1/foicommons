@@ -18,6 +18,7 @@ import argparse
 import io
 import json
 import re
+import time
 import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
@@ -27,7 +28,10 @@ import openpyxl
 
 ROOT = Path(__file__).resolve().parent.parent
 PUBLIC_DIR = ROOT / "data" / "public"
-UA = "foicommons-oaic-harvester/0.1 (+https://inthegame.blog/foi/)"
+RAW_DIR = PUBLIC_DIR.parent / "raw" / "oaic-scorecard"
+# CLAUDE.md politeness rules: the project User-Agent, at most one request per 3 seconds per host
+UA = "foicommons-archiver/0.1 (personal research archive)"
+MIN_DELAY_S = 3.0
 
 OAIC_2025_26_YTD_URL = (
     "https://data.gov.au/data/dataset/b0771c28-09cc-4c4e-9e61-9a96f6e3d040/"
@@ -381,6 +385,51 @@ def parse_history_workbook(xlsx_bytes: bytes) -> list[dict[str, Any]]:
     return hist
 
 
+class ScorecardCheckFailed(RuntimeError):
+    """The parsed workbook does not add up, so nothing is written (a renamed column parses as zeros)."""
+
+
+def check_scorecard(parsed: dict[str, Any], history: list[dict[str, Any]] | None = None, full_year: bool = True) -> None:
+    """Cross-checks the workbook can answer about itself. Raise instead of publishing zeros.
+
+    A column OAIC renames is not found and parses as 0 for every agency: "Access refused" renamed makes every
+    refusal rate 0.0, "within statutory" renamed makes every late rate 100%. These catch that.
+    """
+    ag, t = parsed["agencies"], parsed["totals"]
+    tot = lambda k: sum(a[k] for a in ag)  # noqa: E731
+    problems = []
+    if not ag or t["requests_total"] <= 0:
+        problems.append("no agencies or no requests")
+    if t["requests_personal"] + t["requests_other"] != t["requests_total"]:
+        problems.append(f"personal {t['requests_personal']} + other {t['requests_other']} != total {t['requests_total']}")
+    for k in ("requests_personal", "requests_other", "determined_total"):
+        if t[k] <= 0:
+            problems.append(f"{k} is {t[k]}")
+    det, on, dec = tot("determined_total"), tot("on_time_total"), tot("granted_full_total") + tot("granted_part_total") + tot("refused_total")
+    if not 0 < on < det:
+        problems.append(f"on-time {on} is not between 0 and determined {det}")
+    for k in ("granted_full_total", "granted_part_total", "refused_total", "refused_other", "determined_other", "on_time_other"):
+        if tot(k) <= 0:
+            problems.append(f"{k} sums to {tot(k)}")
+    if det and abs(dec - det) > 0.02 * det:
+        problems.append(f"granted + refused {dec} differs from determined {det} by more than 2%")
+    late = tot("late_up_to_30_total") + tot("late_over_30_total")
+    if det and abs(on + late - det) > 0.02 * det:
+        problems.append(f"on-time {on} + late {late} differs from determined {det} by more than 2%")
+    if full_year and (t["admin_cost_aud"] <= 0 or t["staff_years"] <= 0):
+        problems.append(f"cost {t['admin_cost_aud']} or staff years {t['staff_years']} missing")
+    if history is not None:
+        if len(history) < 40:
+            problems.append(f"history has {len(history)} years")
+        same = [h for h in history if h["fy"] == parsed["fy"]]
+        if same and same[0]["total_requests"] != t["requests_total"]:
+            problems.append(f"history says {same[0]['total_requests']} requests for {parsed['fy']}, agencies sum to {t['requests_total']}")
+        if same and same[0]["estimated_cost_aud"] and abs(same[0]["estimated_cost_aud"] - t["admin_cost_aud"]) > 0.01 * t["admin_cost_aud"]:
+            problems.append(f"history cost {same[0]['estimated_cost_aud']} vs agencies {t['admin_cost_aud']}")
+    if problems:
+        raise ScorecardCheckFailed(f"OAIC {parsed['fy']}: " + "; ".join(problems))
+
+
 def download(url: str) -> bytes:
     req = urllib.request.Request(url, headers={"User-Agent": UA})
     with urllib.request.urlopen(req, timeout=45) as resp:
@@ -394,12 +443,21 @@ def main(argv: list[str] | None = None) -> int:
 
     args.out_dir.mkdir(parents=True, exist_ok=True)
     b24 = download(OAIC_2024_25_URL)
+    time.sleep(MIN_DELAY_S)
     b25 = download(OAIC_2025_26_YTD_URL)
+    time.sleep(MIN_DELAY_S)
     bh = download(OAIC_HIST_URL)
+    # keep the workbooks exactly as received, before any parsing (data/ is not in git)
+    raw_dir = RAW_DIR / datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    raw_dir.mkdir(parents=True, exist_ok=True)
+    for url, body in ((OAIC_2024_25_URL, b24), (OAIC_2025_26_YTD_URL, b25), (OAIC_HIST_URL, bh)):
+        (raw_dir / url.rsplit("/", 1)[-1]).write_bytes(body)
 
     parsed = parse_agency_workbook(b24, fy="2024-25")
     parsed_ytd = parse_agency_workbook(b25, fy="2025-26 Q1-Q3")
     history = parse_history_workbook(bh)
+    check_scorecard(parsed, history, full_year=True)
+    check_scorecard(parsed_ytd, None, full_year=False)
 
     # Attach 2025-26 YTD snapshot fields onto matching agencies for quick YoY comparison
     ytd_by_ag = {a["agency"]: a for a in parsed_ytd["agencies"]}
@@ -423,14 +481,13 @@ def main(argv: list[str] | None = None) -> int:
         "history": history,
         "agencies": parsed["agencies"],
     }
-    (args.out_dir / "oaic_scorecard.json").write_text(json.dumps(payload, separators=(",", ":")), encoding="utf-8")
-
-    try:
-        import pyarrow as pa
-        import pyarrow.parquet as pq
-        pq.write_table(pa.Table.from_pylist(parsed["agencies"]), args.out_dir / "oaic_scorecard.parquet", compression="zstd")
-    except ImportError:
-        pass
+    import pyarrow as pa   # required: a JSON without its parquet is a half-published refresh
+    import pyarrow.parquet as pq
+    tmp_j, tmp_p = args.out_dir / "oaic_scorecard.json.tmp", args.out_dir / "oaic_scorecard.parquet.tmp"
+    tmp_j.write_text(json.dumps(payload, separators=(",", ":")), encoding="utf-8")
+    pq.write_table(pa.Table.from_pylist(parsed["agencies"]), tmp_p, compression="zstd")
+    tmp_j.replace(args.out_dir / "oaic_scorecard.json")
+    tmp_p.replace(args.out_dir / "oaic_scorecard.parquet")
 
     t = parsed["totals"]
     print(
