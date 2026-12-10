@@ -89,16 +89,12 @@ Living queue for foicommons. Read this first. Last updated 11 December 2026. His
 13. OPEN **Tests do not run anywhere on push.** Both workflows are scheduled only. Three test files need
     `pydantic`, `pdfplumber` and `bs4`, which no single local Python has. Done when: a push workflow runs
     `pytest tests` with the needed packages and is green.
-14. OPEN **Personal information: second name scan run 11 December, awaiting Pete's call on what to withhold.**
-    `scripts/pii_name_scan.py` (first-name list, name shapes, name-like column headers) read all 11,458
-    published files: 2,079 candidate values classed by Sonnet (one pass, not re-checked): 35 likely private,
-    112 unclear, the rest officials, public figures, organisations or not names. Recall on the first scan's
-    hits with the honorific removed: 477 of 514 where two or more name words are on the page. It cannot see
-    one-word names or names made only of ordinary words. Row-level answers: `data/pii/names_classes/`.
-    Also 11 December: review of the screen found and fixed missed mobile forms, missed email providers (one
-    address in 4 table titles is public until the next export), and a failed export leaving unscreened
-    files that the publisher would upload (`.export_unfinished` marker now blocks it).
-    Done when: Pete's choice is applied, exported and uploaded, and `data/pii/REMOVED-*.md` records it.
+14. OPEN **Personal information: what the two name scans cannot see.** Second scan done 11 December
+    (`scripts/pii_name_scan.py`; 65 values withheld and uploaded, record in `data/pii/REMOVED-2026-12-11.md`,
+    decision in `docs/DECISIONS.md`). Still unscanned: one-word names, and names made only of ordinary words
+    whose first name is not on the list. Both classing passes were single Sonnet passes, not re-checked.
+    Rerun the scan after any export that adds tables. Done when: a different method (a tagger over the
+    source page text, or a hand sample of 200 published titles) has been run once and its misses counted.
 15. OPEN **Published names still say "verified" for everything** (10 December): the file
     `verified_facts.parquet` and the total `verified_facts` (221,314) include facts from the 583 unchecked
     datasets and 75 quality-gated tables. Renaming breaks the blog page. Done when: agreed with the ITG

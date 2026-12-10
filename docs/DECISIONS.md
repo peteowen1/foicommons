@@ -51,3 +51,13 @@ Decisions for foicommons, newest first. Queue: `docs/NEXT-STEPS.md`.
   three workbooks without serving their contents. The exception covers these three CC BY files only,
   four times a year, with the project User-Agent and 3 s between requests. It is not a precedent for any
   other source.
+- **Names found without an honorific: withhold the private and the still-unclear** (Pete, 11 December 2026).
+  A second scan classed 2,079 candidate values in the published files. The 35 that looked like private
+  people were withheld at once; the 112 unclear ones got a second look against the source page, and the 30
+  still private or unclear after it were withheld too (82 kept: officials, public figures, not people).
+  In total 36 request titles, 27 table titles and 9 cell values were replaced by a marker; no rows or
+  tables were dropped. Counts and method: `data/pii/REMOVED-2026-12-11.md` (local, not in git).
+- **An export that stops part-way cannot be published** (11 December 2026). The exporter writes
+  `data/public/.export_unfinished` until every check has passed and the publisher refuses to upload while
+  it exists. Found by the second code review: a mistyped suppression id used to fail the export only after
+  the unscreened files were written.
