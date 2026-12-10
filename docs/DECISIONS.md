@@ -56,7 +56,9 @@ Decisions for foicommons, newest first. Queue: `docs/NEXT-STEPS.md`.
   people in the first round were withheld at once; unclear ones got a second look against the source
   page, and those still private or unclear after it were withheld too. In total 74 values: 37 request
   titles, 36 table titles and 11 cell values replaced by a marker; no rows or tables dropped. Officials,
-  public figures and organisations stay. Counts and method: `data/pii/REMOVED-2026-12-11.md` (local, not
+  public figures and organisations stay. Named athletes count as public figures (Pete, same day), so 7
+  of the 74 (5 request titles from the anti-doping agency's log) were restored: 67 stay withheld.
+  Counts and method: `data/pii/REMOVED-2026-12-11.md` (local, not
   in git).
 - **An export that stops part-way cannot be published** (11 December 2026). The exporter writes
   `data/public/.export_unfinished` until every check has passed and the publisher refuses to upload while

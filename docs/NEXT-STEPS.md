@@ -90,7 +90,7 @@ Living queue for foicommons. Read this first. Last updated 11 December 2026. His
     `pydantic`, `pdfplumber` and `bs4`, which no single local Python has. Done when: a push workflow runs
     `pytest tests` with the needed packages and is green.
 14. OPEN **Personal information: what the two name scans cannot see.** Second scan done 11 December
-    (`scripts/pii_name_scan.py` then `scripts/pii_name_batches.py`; 4,058 values classed, 74 withheld and
+    (`scripts/pii_name_scan.py` then `scripts/pii_name_batches.py`; 4,058 values classed, 67 withheld and
     uploaded; record in `data/pii/REMOVED-2026-12-11.md`, decision in `docs/DECISIONS.md`). Still unseen:
     one-word names, a first name and surname in separate columns, SURNAME/GIVEN ticket strings, names made
     only of ordinary words. Both classing passes were single Sonnet passes, not re-checked. Rerun the scan
