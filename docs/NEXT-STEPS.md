@@ -77,11 +77,14 @@ Living queue for foicommons. Read this first. Last updated 10 December 2026. His
 11. OPEN **First PR to `main`**: no `main` branch yet, and `dev` is the default branch of a public repo
     whose data is already live. Create `main` via a reviewed PR; the personal-information fixes made after
     the first review (`7fcb340`) need their second review first.
-12. OPEN **ANAO weekly workflow: read timeout from GitHub.** Manual run 10 December timed out on the first
-    request (run 48495456522); the OAIC workflow ran green the same day. Fixed 10 December: the harvester
-    sent a browser User-Agent and waited 0.8 s between pages, against `CLAUDE.md`; it now sends the project
-    User-Agent, waits 3 s and stops on 403/429 (`docs/sources.md`). Done when: a run from GitHub is green, or
-    the schedule is switched off and the harvest is run from the laptop. Never work around a block.
+12. OPEN **ANAO audits refresh: run from the laptop.** anao.gov.au does not answer GitHub's runners: three
+    manual runs on 10 December timed out on the first request, the last on `04c20cd` with the project
+    User-Agent and 3 s delay (run 48498059062), while the laptop gets HTTP 200. The workflow is switched off
+    (`gh workflow enable anao_audits.yml` turns it back on). Never work around the block. To refresh:
+    `python -P scripts/fetch_anao_audits.py --pages 5` then `python3 -P scripts/publish_public_r2.py --no-csvs`.
+    Use `--pages 5` every time: the script overwrites the file with only the pages fetched. Feed last
+    refreshed 9 December (50 audits). Done when: Pete decides between a laptop scheduled task and leaving
+    it manual.
 13. OPEN **Tests do not run anywhere on push.** Both workflows are scheduled only. Three test files need
     `pydantic`, `pdfplumber` and `bs4`, which no single local Python has. Done when: a push workflow runs
     `pytest tests` with the needed packages and is green.
