@@ -43,3 +43,6 @@ Decisions for foicommons, newest first. Queue: `docs/NEXT-STEPS.md`.
 - **ANAO refresh runs from the laptop** (10 December 2026). anao.gov.au times out for GitHub's runners with
   the project User-Agent and a 3 s delay; the weekly workflow is switched off, not worked around. Pete has
   still to choose between a scheduled task and running it by hand.
+- **Datasets no check tested stay public as "unchecked"** (Pete, 10 December 2026). 583 of 5,723; not
+  delisted, because 197 of them carry 4,432 facts. `tier` is "unchecked" in the catalogue and
+  'vision_unchecked' in `tables.parquet`.

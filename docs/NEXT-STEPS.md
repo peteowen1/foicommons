@@ -52,7 +52,8 @@ Living queue for foicommons. Read this first. Last updated 10 December 2026. His
    shows verified vision tables only.
 3. OPEN **Act on the 10 December extraction review** (`docs/reviews/2026-12-10-extraction-review.md`).
    Reviewed and check squad seed 19 run; fixed that day: `checks_run` on every public table, honest notice,
-   row-counter columns, publisher. Open, in order: (a) Pete: delist the 583 datasets no check tested?
+   row-counter columns, publisher. Open, in order: (a) the web page still says "100% OCR + arithmetic checked" and badges every row Verified:
+   with the ITG session, awaiting Pete there; then make `verified_datasets` mean 5,140 (see `listed_datasets`);
    (b) OCR check is not positional and is the only check on about 2,844 datasets; (c) repair prompt shows the
    failing sum; (d) save raw model responses; (e) placeholder-header tables; (f) harvester floors (ANAO, OAIC);
    (g) hand-typed featured numbers. Done when: each is fixed or dropped with a reason in `docs/DECISIONS.md`.
