@@ -449,7 +449,7 @@
     <div class="intro-bar">
       <p class="intro-copy">
         Search clean, machine-readable statistical tables extracted from Australian Government Freedom of Information releases.
-        <strong>Verified</strong> tables passed independent OCR and arithmetic sum checks; <strong>Machine leads</strong> are automated text-layer extractions linked to their source release.
+        <strong>Verified</strong> tables passed every automated check that could run on them (each dataset lists which; many had no arithmetic check); <strong>Listed, unchecked</strong> tables had nothing a check could test; <strong>Machine leads</strong> are automated text-layer extractions linked to their source release.
       </p>
       <div class="parquet-links">
         <a id="dl-tables" class="btn-ghost" href="../data/public/tables.parquet" download>tables.parquet</a>
@@ -557,6 +557,7 @@
     function tierBadge(t) {
       if (t.tier === "verified") return `<span class="badge badge-verified">Verified</span>`;
       if (t.tier === "vision_flagged") return `<span class="badge badge-flag">Vision (flagged)</span>`;
+      if (t.tier === "unchecked") return `<span class="badge badge-flag">Listed, unchecked</span>`;
       return `<span class="badge badge-lead">Machine lead</span>`;
     }
 
@@ -578,12 +579,13 @@
         return true;
       });
 
-      const tierRank = { verified: 0, vision_flagged: 1, machine_lead: 2 };
+      const tierRank = { verified: 0, unchecked: 1, vision_flagged: 2, machine_lead: 3 };
+      const rank = (t) => tierRank[t.tier] ?? 99;
       FILTERED.sort((a, b) => {
-        if (sort === "facts") return (b.facts - a.facts) || (tierRank[a.tier] - tierRank[b.tier]);
+        if (sort === "facts") return (b.facts - a.facts) || (rank(a) - rank(b));
         if (sort === "date") return (b.date || "").localeCompare(a.date || "") || (b.facts - a.facts);
         if (sort === "rows") return (b.rows - a.rows) || (b.facts - a.facts);
-        return (tierRank[a.tier] - tierRank[b.tier]) || (b.facts - a.facts) || (b.date || "").localeCompare(a.date || "");
+        return (rank(a) - rank(b)) || (b.facts - a.facts) || (b.date || "").localeCompare(a.date || "");
       });
 
       page = 0;

@@ -376,7 +376,8 @@ def stitch_verified_records(records: list[dict[str, Any]]) -> tuple[list[dict[st
                 "source_table_ids": source_ids,
                 "rows": len(stitched_rows),
                 "cols": len(cols),
-                "facts": total_facts or (len(stitched_rows) * max(1, len(cols) - 1)),
+                # the real count, 0 included: before 10 Dec 2026 a table with no facts showed rows x (cols - 1)
+                "facts": total_facts,
                 "doc_url": doc_url,
                 "pdf_page_url": pdf_page_url,
                 "csv": f"verified_csv/{ds_id}.csv",
@@ -521,7 +522,7 @@ def export_public(
                        CASE
                          -- passed, but no check had anything to test (a table of text): not "verified"
                          WHEN t.method = 'vision' AND t.check_status LIKE 'pass%'
-                              AND checks_run(t.table_id) = '' THEN 'vision_unchecked'
+                              AND COALESCE(checks_run(t.table_id), '') = '' THEN 'vision_unchecked'
                          WHEN t.method = 'vision' AND t.check_status LIKE 'pass%' THEN 'verified'
                          WHEN t.method = 'vision' THEN 'vision_flagged'
                          ELSE 'legacy_pdfplumber'
@@ -717,10 +718,14 @@ def export_public(
             "portfolio": ds["portfolio"],
             "verified_datasets": 0,
             "verified_tables": 0,
+            "listed_datasets": 0,
             "facts": 0,
         })
-        st["verified_datasets"] += 1
-        st["verified_tables"] += ds["stitched_pages"]
+        # verified_* count only datasets a check tested; listed_datasets is everything shown
+        st["listed_datasets"] += 1
+        if ds_checks:
+            st["verified_datasets"] += 1
+            st["verified_tables"] += ds["stitched_pages"]
         st["facts"] += ds["facts"]
 
         slim_catalog.append({
@@ -754,7 +759,7 @@ def export_public(
     pruned_csv = prune_stale(csv_out, ".csv", live_ids)
     pruned_json = prune_stale(ds_out, ".json", live_ids)
 
-    agencies_list = sorted(agency_stats.values(), key=lambda x: (-x["verified_datasets"], -x["facts"], x["agency"]))
+    agencies_list = sorted(agency_stats.values(), key=lambda x: (-x["listed_datasets"], -x["facts"], x["agency"]))
 
     # Curated featured shelf (all verified, stitched, quality-gated)
     featured: list[dict[str, Any]] = []
@@ -811,13 +816,12 @@ def export_public(
             "facts_total": n_facts_total,
             "verified_facts": n_verified_facts,
             "verified_source_tables": len(raw_verified) - len(quarantined),
-            # verified_datasets still counts every listed dataset (the web page labels its list with it);
-            # listed = verified + unchecked. Lower verified_datasets once the page reads listed_datasets.
-            "verified_datasets": len(slim_catalog),
+            # listed = verified + unchecked; a page that labels its whole list should read listed_datasets
+            "verified_datasets": sum(1 for t in slim_catalog if t["tier"] == "verified"),
             "listed_datasets": len(slim_catalog),
             "unchecked_datasets": sum(1 for t in slim_catalog if t["tier"] == "unchecked"),
             "quarantined_tables": len(quarantined),
-            "explorer_verified_tables": len(slim_catalog),
+            "explorer_verified_tables": sum(1 for t in slim_catalog if t["tier"] == "verified"),
             "explorer_total_tables": len(slim_catalog),
         },
         "artifacts": [

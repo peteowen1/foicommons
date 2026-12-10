@@ -64,3 +64,10 @@ def test_tier_names_in_the_export_source():
     src = Path(ex.__file__).read_text(encoding="utf-8")
     assert '"tier": "verified" if ds_checks else "unchecked"' in src
     assert "THEN 'vision_unchecked'" in src and "THEN 'vision_flagged'" in src
+
+
+def test_every_tier_the_export_writes_is_known_to_the_repo_web_page():
+    page = (Path(ex.__file__).resolve().parent.parent / "web" / "index.html").read_text(encoding="utf-8")
+    for tier in ("verified", "unchecked"):
+        assert f't.tier === "{tier}"' in page and f"{tier}: " in page   # a badge and a sort rank
+    assert "arithmetic sum checks;" not in page

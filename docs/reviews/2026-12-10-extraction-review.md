@@ -106,10 +106,10 @@ Source: `data/public/quality_audit.json` (`datasets_by_checks_run`, `datasets_wi
 Still open from this work:
 - 583 datasets are listed as "verified" with no check that tested anything. Delisting is Pete's call.
 - Tables with placeholder headers (`col_a`, `col_2`): ID columns in them still publish as statistics.
-- `export_public_data.py` (stitching) shows `rows * (cols - 1)` as a dataset's fact count when it has no
-  facts. 422 of the 5,629 single-table datasets have no row in `verified_facts.parquet` but show a count
-  (16,646 in total); stitched datasets not counted. Source: `catalog_slim.json` `facts` against
-  `verified_facts.parquet` grouped by `table_id`.
+- FIXED 10 December: the catalogue showed `rows * (cols - 1)` as a dataset's fact count when it had no
+  facts. 431 datasets showed 17,770 invented facts; they now show 0. The "verified" totals
+  (`verified_datasets`, `explorer_verified_tables`, per-agency counts) now count only the 5,140 checked
+  datasets; `listed_datasets` is all 5,723. `web/index.html` knows the "unchecked" tier.
 - Of the 583 no-check datasets, 568 are single tables and 371 of those have no facts; the other 197 carry
   4,432 facts. None is on the featured shelf.
 - The 230 failed uploads: cause unknown (the FAIL lines were cut off by `tail`). The publisher change was
