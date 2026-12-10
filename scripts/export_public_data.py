@@ -34,6 +34,7 @@ import duckdb
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # so `python -P` finds the sibling module
 from pii_screen import TITLE_MARK, PiiScreen  # noqa: E402
+import vision_tools  # noqa: E402  (stdlib-only at import; the number rule below must match its OCR check)
 
 ROOT = Path("C:/dev/foicommons")
 DATA = ROOT / "data"
@@ -44,8 +45,68 @@ DEFAULT_PII_LIST = DATA / "pii" / "suppressions.json"
 ATTRIBUTION_NOTICE = (
     "Verified statistical datasets derived from Australian Commonwealth Freedom of Information "
     "(FOI) disclosure logs. Original source material © Commonwealth of Australia. "
-    "Every dataset passed independent OCR/text and arithmetic checks; always verify against the linked agency release."
+    "Tables were transcribed from scanned pages by a vision model. A table is listed when every automated "
+    "check that could run on it passed; `checks_run` on each dataset names those checks, and many tables "
+    "had no arithmetic check. `OCR` means the table's numbers were found somewhere on the page by a separate "
+    "OCR pass, not that each is in the right cell. Always verify against the linked agency release."
 )
+DEFAULT_VERIFY = DATA / "extract" / "vision" / "verify_report.csv"
+DEFAULT_COUNTERS = DATA / "catalogue" / "counter_columns.csv"
+
+# verify_report.csv column -> the name published in `checks_run`
+CHECK_NAMES = {"text_layer": "text layer", "ocr": "OCR", "ab_agree": "two readings",
+               "row_sums": "row sums", "col_totals": "column totals"}
+ARITHMETIC = {"row sums", "column totals"}
+
+
+class ChecksMissing(RuntimeError):
+    """A listed table has no row in verify_report.csv, so what was checked cannot be stated."""
+
+
+def _verify_key(path: str) -> str:
+    p = (path or "").replace("\\", "/")
+    return p.split("/vision/", 1)[-1].removesuffix(".csv")
+
+
+def load_verify(path: Path) -> dict[str, dict[str, str]]:
+    if not path.exists():
+        raise ChecksMissing(f"{path} not found: run `python -P scripts/vision_tools.py verify` first")
+    with path.open(encoding="utf-8", newline="") as fh:
+        return {_verify_key(r["table"]): r for r in csv.DictReader(fh)}
+
+
+def numbers_testable(rows: list[list[str]], lone_digits: bool) -> int:
+    """How many cells a presence check can test: the cells vision_tools.verify_table counts. The text-layer
+    check tests every numeric cell; the OCR check (ocr_missing) skips lone digits. With none to test, either
+    check passes having tested nothing, so it is not reported as a check."""
+    n = 0
+    for r in rows:
+        for v in r:
+            if not vision_tools.NUM_CELL.match((v or "").strip().replace(" ", "")):
+                continue
+            if not lone_digits and re.fullmatch(r"\d", vision_tools.norm(v).strip("()").lstrip("-")):
+                continue
+            n += 1
+    return n
+
+
+def ocr_numbers_testable(rows: list[list[str]]) -> int:
+    return numbers_testable(rows, lone_digits=False)
+
+
+def checks_for(vrow: dict[str, str], rows: list[list[str]]) -> list[str]:
+    """Names of the checks that ran and passed on one table, in a fixed order. May be empty."""
+    out = []
+    for col, name in CHECK_NAMES.items():
+        v = (vrow.get(col) or "").strip()
+        if not v or v.startswith("n/a"):
+            continue
+        if col == "ocr" and numbers_testable(rows, lone_digits=False) == 0:
+            continue
+        if col == "text_layer" and numbers_testable(rows, lone_digits=True) == 0:
+            continue
+        out.append(name)
+    return out
 
 YEAR_HDR_RE = re.compile(r"^(?:fy\s*)?(?:19\d{2}|20\d{2})(?:[-/–]\d{2,4})?$", re.I)
 NUM_HDR_RE = re.compile(r"^-?\d[\d,\.%]*$")
@@ -355,7 +416,8 @@ def prune_stale(folder: Path, suffix: str, keep_ids: set[str]) -> int:
 
 
 def export_public(
-    db_path: Path, out_dir: Path, pii_list: Path = DEFAULT_PII_LIST, allow_unmatched: bool = False
+    db_path: Path, out_dir: Path, pii_list: Path = DEFAULT_PII_LIST, allow_unmatched: bool = False,
+    verify_path: Path = DEFAULT_VERIFY, counters_path: Path = DEFAULT_COUNTERS,
 ) -> dict[str, Any]:
     screen = PiiScreen.load(pii_list)
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -387,6 +449,29 @@ def export_public(
         con.create_function("pii_lineage_title", lineage_title, [V], V)
         con.create_function("pii_fact", screen.clean_cell, [V, V], V, null_handling="special")
         excluded_sql = _sql_list(screen.exclude_tables)
+
+        # What was actually checked on each listed table (verify_report.csv), published as `checks_run`
+        verify = load_verify(verify_path)
+        table_checks: dict[str, list[str]] = {}
+        for tid, csv_path in con.execute(
+            "SELECT table_id, csv_path FROM tables WHERE method = 'vision' AND check_status LIKE 'pass%'"
+        ).fetchall():
+            vrow = verify.get(_verify_key(csv_path))
+            if vrow is None or vrow.get("status") != "pass":
+                raise ChecksMissing(f"table {tid} is listed as passed but verify_report.csv "
+                                    f"{'has no row for it' if vrow is None else 'says ' + repr(vrow.get('status'))}")
+            _, body = read_full_csv(ROOT / (csv_path or "").replace("\\", "/"))
+            table_checks[tid] = checks_for(vrow, body)
+        if not table_checks:
+            raise ChecksMissing("no passed vision tables found")
+        # build_facts.py writes the row-counter columns it left out; a missing file means a stale facts build
+        if not counters_path.exists():
+            raise ChecksMissing(f"{counters_path} not found: rerun `python3 -P scripts/build_facts.py`")
+        with counters_path.open(encoding="utf-8", newline="") as fh:
+            counter_columns = sum(1 for r in csv.DictReader(fh) if r["table_id"] in table_checks)
+        con.create_function(
+            "checks_run", lambda tid: "; ".join(table_checks[tid]) if tid in table_checks else None,
+            [V], V, null_handling="special")
         # listed cells: read their text from the source CSVs before the fact rows are screened
         for tid, csv_path in con.execute(
             f"SELECT table_id, csv_path FROM tables WHERE table_id IN {_sql_list(set(screen.cells))}"
@@ -438,6 +523,7 @@ def export_public(
                          WHEN t.method = 'vision' THEN 'vision_flagged'
                          ELSE 'legacy_pdfplumber'
                        END AS trust_tier,
+                       checks_run(t.table_id) AS checks_run,
                        tl.agency_slug, tl.agency, tl.foi_reference,
                        pii_lineage_title(tl.request_title) AS request_title,
                        tl.release_date_iso, du.doc_url
@@ -576,6 +662,7 @@ def export_public(
                 continue
 
     slim_catalog: list[dict[str, Any]] = []
+    checks_tally: collections.Counter = collections.Counter()
     agency_stats: dict[str, dict[str, Any]] = {}
     for ds in datasets:
         cols = ds.pop("_cols")
@@ -585,6 +672,12 @@ def export_public(
         if ds["request"] == TITLE_MARK or any(screen.is_listed_table(t) for t in ds["source_table_ids"]):
             if enrichments.pop(ds["id"], None) is not None:
                 screen.counts["takeaway_dropped"] += 1
+
+        # a stitched dataset claims only the checks that ran on every one of its pages
+        per_page = [table_checks[t] for t in ds["source_table_ids"]]
+        ds_checks = [c for c in CHECK_NAMES.values() if all(c in pc for pc in per_page)]
+        ds_arith = any(c in ARITHMETIC for c in ds_checks)
+        checks_tally[("; ".join(ds_checks) or "none")] += 1
 
         # Write clean stitched CSV
         with (csv_out / f"{ds['id']}.csv").open("w", encoding="utf-8", newline="") as fh:
@@ -605,6 +698,8 @@ def export_public(
             "doc_url": ds["doc_url"],
             "pdf_page_url": ds["pdf_page_url"],
             "csv": ds["csv"],
+            "checks_run": ds_checks,
+            "arithmetic_checked": ds_arith,
             "takeaway": (enrichments.get(ds["id"]) or {}).get("takeaway", ""),
             "topics": (enrichments.get(ds["id"]) or {}).get("topics", []),
             "cols": cols,
@@ -644,6 +739,8 @@ def export_public(
             "pdf_page_url": ds["pdf_page_url"],
             "csv": ds["csv"],
             "dataset_json": ds["dataset_json"],
+            "checks_run": ds_checks,
+            "arithmetic_checked": ds_arith,
             "takeaway": (enrichments.get(ds["id"]) or {}).get("takeaway", ""),
             "topics": (enrichments.get(ds["id"]) or {}).get("topics", []),
         })
@@ -662,6 +759,11 @@ def export_public(
         nl = needle.lower()
         hit = next((t for t in slim_catalog if nl in (t["title"] or "").lower() and t["id"] not in used_ids), None)
         if hit:
+            # a fact count typed into the shelf text must still be the matched dataset's count
+            for typed in re.findall(r"(\d[\d,]*) verified facts", f"{headline} {blurb}"):
+                if int(typed.replace(",", "")) != hit["facts"]:
+                    raise RuntimeError(f"featured shelf text for {needle!r} says {typed} verified facts; "
+                                       f"dataset {hit['id']} has {hit['facts']}. Update FEATURED_SPECS.")
             used_ids.add(hit["id"])
             featured.append({
                 "id": hit["id"],
@@ -684,6 +786,10 @@ def export_public(
         "continuation_pages_collapsed": (len(raw_verified) - len(quarantined)) - len(slim_catalog),
         "legacy_pdfplumber_exposed_in_web_ui": 0,
         "pii_screen": screen.public_report(),
+        # datasets by the checks that ran on every page of them; "none" = no check tested anything
+        "datasets_by_checks_run": dict(sorted(checks_tally.items(), key=lambda kv: -kv[1])),
+        "datasets_with_an_arithmetic_check": sum(n for k, n in checks_tally.items() if set(k.split("; ")) & ARITHMETIC),
+        "row_counter_columns_left_out_of_facts": counter_columns,
         "stale_files_pruned": {"verified_csv": pruned_csv, "datasets": pruned_json},
         "quarantined": quarantined,
     }

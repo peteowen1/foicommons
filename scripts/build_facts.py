@@ -241,6 +241,25 @@ def measure_of(rest):
     return " ".join(words)
 
 
+COUNTER_COLUMNS = []   # (table_id, column, rows): row-counter columns left out of the facts, written by main()
+
+
+def is_row_counter(rows, column):
+    """True when a column only numbers the rows: every cell a whole number, each one the cell above plus 1.
+
+    Such a column (#, row_number, item, rank, age-in-a-lookup-table) labels the row; it is not a statistic.
+    Two were published as statistics ("score = 4" for item 4 of a list; check squad seed 19, 10 Dec 2026).
+    Needs 4 or more rows, and every cell filled. A run of calendar years (2019, 2020, ...) is left alone.
+    """
+    cells = [(r.get(column) or "").strip() for r in rows]
+    if len(cells) < 4 or not all(re.fullmatch(r"\d{1,7}\.?", c) for c in cells):
+        return False
+    v = [int(c.rstrip(".")) for c in cells]
+    if any(b - a != 1 for a, b in zip(v, v[1:])):
+        return False
+    return not (v[0] >= 1900 and v[-1] <= 2100)
+
+
 def emit(tid, t, cs, rows):
     """Facts for one table: cs = column descriptions (build_catalogue.describe_column), rows = dicts."""
     out = []
@@ -254,6 +273,14 @@ def emit(tid, t, cs, rows):
     value = [c for c in cs if c not in label]
     if not label and value:          # no label column: the first column names the rows
         label, value = [value[0]], value[1:]
+    # after the fallback above, so a counter in the first column is used as the row name and nothing else moves;
+    # a counter elsewhere is left out of the facts and is not made a label (it would become the row's category).
+    # Its value stays on the row's other facts as "column=value" in other_dims: in some tables (age 22..46,
+    # year_of_permit_term 1..5) the counter is the only thing that says which row a number belongs to.
+    counters = [c for c in value if is_row_counter(rows, c["column"])]
+    if counters:
+        value = [c for c in value if c not in counters]
+        COUNTER_COLUMNS.extend((tid, c["column"], len(rows)) for c in counters)
     # a financial year printed in the units ("$ (2010/11)") beats a bare year in the title ("as at ... 2010")
     up, upt = period_in_title(t["units"])
     tp, tpt = (up, upt) if upt == "financial_year" else period_in_title(t["title"])
@@ -282,6 +309,7 @@ def emit(tid, t, cs, rows):
                 dims["category"], dims["category_type"] = v, ct
             elif v:
                 other.append(f"{d if d in SHARED else c['column']}={v}")
+        other += [f"{c['column']}={(row.get(c['column']) or '').strip()}" for c in counters]
         dims["other_dims"] = "; ".join(other)
         row_label = " ".join((row.get(c["column"]) or "") for c in label).lower()
         for c in value:
@@ -524,6 +552,12 @@ def main():
         w = csv.DictWriter(fh, fieldnames=fields)
         w.writeheader()
         w.writerows(out)
+    with open(f"{CAT}/counter_columns.csv", "w", newline="", encoding="utf-8") as fh:
+        w = csv.writer(fh)
+        w.writerow(["table_id", "column", "rows"])
+        w.writerows(sorted(set(COUNTER_COLUMNS)))
+    print(f"row-counter columns left out: {len(set(COUNTER_COLUMNS))} columns, "
+          f"{sum(n for _, _, n in set(COUNTER_COLUMNS))} cells (data/catalogue/counter_columns.csv)")
     print(f"facts.csv: {len(out)} facts from {len({f['table_id'] for f in out})} tables ({len(tables)} vision tables in the catalogue)")
     print("  value parsed:", sum(bool(f["value"]) for f in out), " flags:", dict(Counter(f["flag"] for f in out if f["flag"])))
     print("  period from:", dict(Counter(f["period_from"] or "none" for f in out)))

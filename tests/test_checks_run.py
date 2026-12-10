@@ -1,0 +1,59 @@
+"""What the public export says was checked on each table (`checks_run`)."""
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
+import export_public_data as ex  # noqa: E402
+
+NUMS = [["NSW", "1,234", "56"], ["VIC", "2,345", "78"]]
+PROSE = [["a. Keep the path", "Avoid new noise"], ["b. Move the path", "5"]]   # a lone digit is not tested
+
+
+def vrow(**kw):
+    return {"text_layer": "", "ocr": "", "ab_agree": "", "row_sums": "", "col_totals": "", "status": "pass", **kw}
+
+
+def test_only_checks_that_ran_are_named():
+    v = vrow(text_layer="n/a (ocr verified; incomplete/garbled text layer)", ocr="pass",
+             row_sums="n/a (no rule)", col_totals="pass")
+    assert ex.checks_for(v, NUMS) == ["OCR", "column totals"]
+
+
+def test_ocr_that_tested_no_numbers_is_not_a_check():
+    # Airservices prose table, 10 Dec 2026: verify row `pass,pass,,,,pass`, no numbers in the table
+    assert ex.ocr_numbers_testable(PROSE) == 0
+    assert ex.checks_for(vrow(ocr="pass"), PROSE) == []
+    assert ex.checks_for(vrow(ocr="pass (confirmed 2)"), NUMS) == ["OCR"]
+
+
+def test_number_rule_matches_the_ocr_check():
+    # same cells vision_tools.ocr_missing counts: numeric, brackets and $ and % allowed, lone digits skipped
+    assert ex.ocr_numbers_testable([["(12)", "$1,000", "14.2%", "7", "n.p.", "<5", "2019-20", ""]]) == 3
+
+
+def test_verify_key_joins_report_path_to_catalogue_path():
+    a = ex._verify_key("C:/dev/foicommons/data/extract/vision/agency-x/doc_1/p0018_t1")
+    b = ex._verify_key("data\\extract\\vision\\agency-x\\doc_1\\p0018_t1.csv")
+    assert a == b == "agency-x/doc_1/p0018_t1"
+
+
+def test_missing_verify_report_stops_the_export(tmp_path):
+    with pytest.raises(ex.ChecksMissing):
+        ex.load_verify(tmp_path / "verify_report.csv")
+
+
+def test_notice_no_longer_claims_every_dataset_was_arithmetic_checked():
+    assert "Every dataset passed" not in ex.ATTRIBUTION_NOTICE
+    assert "checks_run" in ex.ATTRIBUTION_NOTICE
+
+
+def test_text_layer_that_tested_no_numbers_is_not_a_check():
+    # vision_tools sets text_layer = "pass" when the page has text and the table has no numeric cell
+    assert ex.checks_for(vrow(text_layer="pass"), [["Keep the path", "Avoid new noise"]]) == []
+    # the text-layer check does test lone digits (the OCR check does not)
+    assert ex.checks_for(vrow(text_layer="pass", ocr="pass"), PROSE) == ["text layer"]
+    assert ex.checks_for(vrow(text_layer="pass"), NUMS) == ["text layer"]

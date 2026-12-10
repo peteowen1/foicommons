@@ -88,3 +88,59 @@ if __name__ == "__main__":
         fn()
         print(f"PASS {fn.__name__}")
     print(f"All {len(fns)} tests passed.")
+
+
+def _counter_cols():
+    return [
+        {"position": 1, "column": "number", "type": "numeric", "filled_share": "1.0", "dimension": ""},
+        {"position": 2, "column": "policy", "type": "label", "filled_share": "1.0", "dimension": ""},
+        {"position": 3, "column": "score", "type": "numeric", "filled_share": "1.0", "dimension": ""},
+    ]
+
+
+def test_row_counter_column_is_not_published_as_a_statistic():
+    # Treasury FOI 4416 p2 (10 Dec 2026): the "#" column was published as "score = 4" for a policy that scored 3
+    meta = {"title": "HR policies", "units": "", "check_status": "pass", "layout": "checked"}
+    rows = [{"number": str(i), "policy": f"Policy {i}", "score": s} for i, s in zip(range(1, 6), "22332")]
+    bf.COUNTER_COLUMNS.clear()
+    facts = bf.emit("t1", meta, _counter_cols(), rows)
+    assert {f["column"] for f in facts} == {"score"}
+    assert [f["value"] for f in facts] == list("22332")
+    assert [f["category"] for f in facts] == [f"Policy {i}" for i in range(1, 6)]   # the counter did not become a label
+    assert bf.COUNTER_COLUMNS == [("t1", "number", 5)]
+    # the row's own number stays findable on the facts that remain
+    assert [f["other_dims"] for f in facts] == [f"number={i}" for i in range(1, 6)]
+
+
+def test_counter_that_identifies_the_row_is_kept_as_context():
+    # an age column 22..26 beside a text label: dropped as a statistic, kept as "age=22" on the row's facts
+    meta = {"title": "Factors", "units": "", "check_status": "pass", "layout": "checked"}
+    cols = [{"position": 1, "column": "scheme", "type": "label", "filled_share": "1.0", "dimension": ""},
+            {"position": 2, "column": "age", "type": "numeric", "filled_share": "1.0", "dimension": ""},
+            {"position": 3, "column": "factor", "type": "numeric", "filled_share": "1.0", "dimension": ""}]
+    rows = [{"scheme": "CSS", "age": str(a), "factor": f"1{a}.5"} for a in range(22, 27)]
+    facts = bf.emit("t3", meta, cols, rows)
+    assert {f["column"] for f in facts} == {"factor"}
+    assert [(f["category"], f["other_dims"]) for f in facts] == [("CSS", f"age={a}") for a in range(22, 27)]
+
+
+def test_row_counter_rule_leaves_real_numbers_alone():
+    rows = lambda vals: [{"c": v} for v in vals]
+    assert bf.is_row_counter(rows(["1173", "1174", "1175", "1176"]), "c")          # a running line number
+    assert not bf.is_row_counter(rows(["1", "2", "3"]), "c")                       # too short to tell
+    assert not bf.is_row_counter(rows(["1", "2", "4", "5"]), "c")                  # a gap
+    assert not bf.is_row_counter(rows(["4", "3", "2", "1"]), "c")                  # counts down
+    assert not bf.is_row_counter(rows(["1", "2", "", "4"]), "c")                   # a blank cell
+    assert not bf.is_row_counter(rows(["2019", "2020", "2021", "2022"]), "c")      # calendar years
+    assert not bf.is_row_counter(rows(["1.0", "2.0", "3.0", "4.0"]), "c")          # printed with decimals
+
+
+def test_first_column_counter_with_no_label_still_names_the_rows():
+    # no label column at all: the first column names the rows (existing rule); the next column must stay a value
+    meta = {"title": "t", "units": "", "check_status": "pass", "layout": "checked"}
+    cols = [{"position": 1, "column": "no", "type": "numeric", "filled_share": "1.0", "dimension": ""},
+            {"position": 2, "column": "amount", "type": "numeric", "filled_share": "1.0", "dimension": ""}]
+    rows = [{"no": str(i), "amount": str(i * 10)} for i in range(1, 6)]
+    facts = bf.emit("t2", meta, cols, rows)
+    assert [f["column"] for f in facts] == ["amount"] * 5
+    assert [f["value"] for f in facts] == ["10", "20", "30", "40", "50"]
