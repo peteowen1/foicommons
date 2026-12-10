@@ -19,6 +19,8 @@ Living queue for foicommons. Read this first. Last updated 11 December 2026. His
   went public, so they were deleted on 10 December (Pete) and saved to `data/backup/`. Do not upload an
   archive to a release on this repo (`docs/rights.md`).
 - **Analysis**: `analyses/jobseeker-deaths/` (`rebuild.py`, 20 asserted figures).
+- **Tests**: `.github/workflows/tests.yml` runs `pytest tests` on every push and pull request (124 pass,
+  11 December).
 - **Checks**: Haiku check squad after each chunk of work (see `CLAUDE.md`). Last run: seed 19, 10 December,
   on the 8-10 December extraction.
 
@@ -53,7 +55,7 @@ Living queue for foicommons. Read this first. Last updated 11 December 2026. His
 3. OPEN **Act on the 10 December extraction review** (`docs/reviews/2026-12-10-extraction-review.md`).
    Reviewed and check squad seed 19 run; fixed that day: `checks_run` on every public table, honest notice,
    row-counter columns, publisher. Open, in order: (a) the web page still says "100% OCR + arithmetic checked" and badges every row Verified:
-   see item 16 (`verified_datasets` now means the 5,140 checked ones);
+   see item 15 (`verified_datasets` now means the 5,140 checked ones);
    (b) OCR check is not positional and is the only check on about 2,844 datasets; (c) repair prompt shows the
    failing sum; (d) save raw model responses; (e) placeholder-header tables; (f) DONE 10 December: harvester floors and cross-checks (ANAO, OAIC);
    (g) hand-typed featured numbers. Done when: each is fixed or dropped with a reason in `docs/DECISIONS.md`.
@@ -86,20 +88,17 @@ Living queue for foicommons. Read this first. Last updated 11 December 2026. His
     Use `--pages 5` every time: the script overwrites the file with only the pages fetched. Feed last
     refreshed 9 December (50 audits). Done when: Pete decides between a laptop scheduled task and leaving
     it manual.
-13. OPEN **Tests do not run anywhere on push.** Both workflows are scheduled only. Three test files need
-    `pydantic`, `pdfplumber` and `bs4`, which no single local Python has. Done when: a push workflow runs
-    `pytest tests` with the needed packages and is green.
-14. OPEN **Personal information: what the two name scans cannot see.** Second scan done 11 December
+13. OPEN **Personal information: what the two name scans cannot see.** Second scan done 11 December
     (`scripts/pii_name_scan.py` then `scripts/pii_name_batches.py`; 4,058 values classed, 67 withheld and
     uploaded; record in `data/pii/REMOVED-2026-12-11.md`, decision in `docs/DECISIONS.md`). Still unseen:
     one-word names, a first name and surname in separate columns, SURNAME/GIVEN ticket strings, names made
     only of ordinary words. Both classing passes were single Sonnet passes, not re-checked. Rerun the scan
     after any export that adds tables. Done when: a different method (a tagger over the source page text,
     or a hand sample of 200 published titles) has been run once and its misses counted.
-15. OPEN **Published names still say "verified" for everything** (10 December): the file
+14. OPEN **Published names still say "verified" for everything** (10 December): the file
     `verified_facts.parquet` and the total `verified_facts` (221,314) include facts from the 583 unchecked
     datasets and 75 quality-gated tables. Renaming breaks the blog page. Done when: agreed with the ITG
     session and renamed, or a `checked` flag is added per fact.
-16. OPEN **Blog FOI wording is merged to inthegame-blog `dev` (PR 1556, `ccb18ed`) but not deployed.** The
+15. OPEN **Blog FOI wording is merged to inthegame-blog `dev` (PR 1556, `ccb18ed`) but not deployed.** The
     live page still says "100% OCR + arithmetic checked" until Pete promotes `dev`. Done when: the live page
     shows the new text; check then that OAIC and Royal Australian Mint (0 verified) still appear.
