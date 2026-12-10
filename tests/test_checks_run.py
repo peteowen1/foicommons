@@ -57,3 +57,10 @@ def test_text_layer_that_tested_no_numbers_is_not_a_check():
     # the text-layer check does test lone digits (the OCR check does not)
     assert ex.checks_for(vrow(text_layer="pass", ocr="pass"), PROSE) == ["text layer"]
     assert ex.checks_for(vrow(text_layer="pass"), NUMS) == ["text layer"]
+
+
+def test_tier_names_in_the_export_source():
+    # the web page reads these exact strings (foi-app.js tierBadge): keep "verified" and "vision_flagged" spelled so
+    src = Path(ex.__file__).read_text(encoding="utf-8")
+    assert '"tier": "verified" if ds_checks else "unchecked"' in src
+    assert "THEN 'vision_unchecked'" in src and "THEN 'vision_flagged'" in src

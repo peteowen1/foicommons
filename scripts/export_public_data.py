@@ -519,6 +519,9 @@ def export_public(
                        TRY_CAST(t.n_cols AS INTEGER) AS n_cols,
                        t.check_status,
                        CASE
+                         -- passed, but no check had anything to test (a table of text): not "verified"
+                         WHEN t.method = 'vision' AND t.check_status LIKE 'pass%'
+                              AND checks_run(t.table_id) = '' THEN 'vision_unchecked'
                          WHEN t.method = 'vision' AND t.check_status LIKE 'pass%' THEN 'verified'
                          WHEN t.method = 'vision' THEN 'vision_flagged'
                          ELSE 'legacy_pdfplumber'
@@ -722,7 +725,8 @@ def export_public(
 
         slim_catalog.append({
             "id": ds["id"],
-            "tier": "verified",
+            # "unchecked": listed, but no automated check tested anything on some page of it (Pete, 10 Dec 2026)
+            "tier": "verified" if ds_checks else "unchecked",
             "agency_slug": ds["agency_slug"],
             "agency": ds["agency"],
             "ref": ds["ref"],
@@ -807,7 +811,11 @@ def export_public(
             "facts_total": n_facts_total,
             "verified_facts": n_verified_facts,
             "verified_source_tables": len(raw_verified) - len(quarantined),
+            # verified_datasets still counts every listed dataset (the web page labels its list with it);
+            # listed = verified + unchecked. Lower verified_datasets once the page reads listed_datasets.
             "verified_datasets": len(slim_catalog),
+            "listed_datasets": len(slim_catalog),
+            "unchecked_datasets": sum(1 for t in slim_catalog if t["tier"] == "unchecked"),
             "quarantined_tables": len(quarantined),
             "explorer_verified_tables": len(slim_catalog),
             "explorer_total_tables": len(slim_catalog),
