@@ -192,6 +192,82 @@ FEATURED_SPECS = [
 ]
 
 
+class FeaturedClaimWrong(RuntimeError):
+    """A number typed into the featured shelf no longer matches the dataset it describes."""
+
+
+class _Table:
+    """One featured dataset's published columns and rows, for checking typed claims."""
+
+    def __init__(self, needle: str, cols: list[str], rows: list[list[str]]):
+        self.needle, self.cols, self.rows = needle, cols, rows
+
+    def cell(self, row_starts: str, col: str, key_col: str | None = None) -> float:
+        """The number in column `col` of the one row whose key column starts with `row_starts`."""
+        k = self.cols.index(key_col) if key_col else 0
+        hits = [r for r in self.rows if str(r[k]).strip().startswith(row_starts)]
+        if len(hits) != 1:
+            raise FeaturedClaimWrong(f"{self.needle!r}: {len(hits)} rows start with {row_starts!r}, need exactly 1")
+        return float(str(hits[0][self.cols.index(col)]).replace(",", "").replace("$", ""))
+
+    def text(self, row_starts: str, col: str, key_col: str) -> str:
+        k = self.cols.index(key_col)
+        hits = [r for r in self.rows if str(r[k]).strip() == row_starts]
+        if len(hits) != 1:
+            raise FeaturedClaimWrong(f"{self.needle!r}: {len(hits)} rows have {key_col}={row_starts!r}, need exactly 1")
+        return str(hits[0][self.cols.index(col)])
+
+
+_TOTAL = "Large Consultancy Firms - Total Contracts"
+_FLAGGED = "Large Consultancy Firms - Contracts Flagged as Consultancy"
+_CHARGES = "Top 20 agencies by charges collected in 2024-25"
+_MBS = "MEDICARE BENEFITS SCHEDULE (MBS) Fee Comparison"
+
+# Every number typed into a FEATURED_SPECS headline or blurb, as a check against the published rows.
+# t(needle) gives the dataset a spec matched. The export fails if a check is false or cannot be run,
+# so a re-extraction that changes a figure cannot leave the old one on the front page.
+FEATURED_CHECKS: list[tuple[str, Any]] = [
+    ("$1.86B Big-9 total in 2024-25", lambda t: round(t(_TOTAL).cell("2024-2025", "total_value_m") / 1000, 2) == 1.86),
+    ("$1,858.4M total in 2024-25", lambda t: t(_TOTAL).cell("2024-2025", "total_value_m") == 1858.4),
+    ("$228.9M flagged as consultancy in 2024-25", lambda t: t(_FLAGGED).cell("2024-2025", "total_value") == 228.9),
+    ("12.3% flagged", lambda t: round(
+        100 * t(_FLAGGED).cell("2024-2025", "total_value") / t(_TOTAL).cell("2024-2025", "total_value_m"), 1) == 12.3),
+    ("88% not flagged", lambda t: round(
+        100 * (1 - t(_FLAGGED).cell("2024-2025", "total_value") / t(_TOTAL).cell("2024-2025", "total_value_m"))) == 88),
+    ("DCCEEW notified charges on 35.7% of requests", lambda t: round(
+        100 * t(_CHARGES).cell("Department of Climate Change", "requests_where_charges_notified")
+        / t(_CHARGES).cell("Department of Climate Change", "requests_received"), 1) == 35.7),
+    ("DCCEEW $40,485 notified", lambda t: t(_CHARGES).cell(
+        "Department of Climate Change", "total_charges_notified_dollars") == 40485),
+    ("DCCEEW $19,382 collected", lambda t: t(_CHARGES).cell(
+        "Department of Climate Change", "total_charges_collected_dollars") == 19382),
+    ("DCCEEW first, ahead of Health and Agriculture", lambda t: (
+        t(_CHARGES).text("1", "agency", "rank").startswith("Department of Climate Change")
+        and t(_CHARGES).text("2", "agency", "rank").startswith("Department of Health")
+        and t(_CHARGES).text("3", "agency", "rank").startswith("Department of Agriculture"))),
+    ("DVA pays GPs 115% of the Medicare fee", lambda t: t(_MBS).cell("GP consultations", "percent_of_mbs_fee") == 115),
+    ("DVA pays psychiatrists 145%", lambda t: t(_MBS).cell(
+        "Out of hospital psychiatric", "percent_of_mbs_fee") == 145),
+]
+
+
+def check_featured_claims(tables: dict[str, _Table]) -> int:
+    """Run FEATURED_CHECKS against the matched featured datasets; raise on the first that fails."""
+    def t(needle: str) -> _Table:
+        if needle not in tables:
+            raise FeaturedClaimWrong(f"no featured dataset matched {needle!r}, so its typed numbers are unchecked")
+        return tables[needle]
+    for claim, fn in FEATURED_CHECKS:
+        try:
+            ok = fn(t)
+        except (ValueError, IndexError) as exc:
+            raise FeaturedClaimWrong(f"featured claim {claim!r} could not be checked: {exc}") from exc
+        if not ok:
+            raise FeaturedClaimWrong(f"featured claim {claim!r} no longer matches the published rows. "
+                                     "Correct FEATURED_SPECS and FEATURED_CHECKS together.")
+    return len(FEATURED_CHECKS)
+
+
 def parse_page_numbers(pages_str: str | None) -> list[int]:
     nums = [int(m) for m in re.findall(r"\d+", str(pages_str or ""))]
     return sorted(set(nums))
@@ -687,9 +763,11 @@ def export_public(
     slim_catalog: list[dict[str, Any]] = []
     checks_tally: collections.Counter = collections.Counter()
     agency_stats: dict[str, dict[str, Any]] = {}
+    ds_rows: dict[str, tuple[list[str], list[list[str]]]] = {}
     for ds in datasets:
         cols = ds.pop("_cols")
         body_rows = ds.pop("_rows")
+        ds_rows[ds["id"]] = (cols, body_rows)
         # A takeaway was written by a model that read the unscreened table. Where the table has
         # a withheld title or cell, or its request title is withheld, drop the takeaway and topics.
         if ds["request"] == TITLE_MARK or any(screen.is_listed_table(t) for t in ds["source_table_ids"]):
@@ -783,6 +861,7 @@ def export_public(
     # Curated featured shelf (all verified, stitched, quality-gated)
     featured: list[dict[str, Any]] = []
     used_ids: set[str] = set()
+    featured_tables: dict[str, _Table] = {}
     for needle, tag, headline, blurb in FEATURED_SPECS:
         nl = needle.lower()
         hit = next((t for t in slim_catalog if nl in (t["title"] or "").lower() and t["id"] not in used_ids), None)
@@ -793,6 +872,7 @@ def export_public(
                     raise RuntimeError(f"featured shelf text for {needle!r} says {typed} verified facts; "
                                        f"dataset {hit['id']} has {hit['facts']}. Update FEATURED_SPECS.")
             used_ids.add(hit["id"])
+            featured_tables[needle] = _Table(needle, *ds_rows[hit["id"]])
             featured.append({
                 "id": hit["id"],
                 "tag": tag,
@@ -805,6 +885,8 @@ def export_public(
                 "facts": hit["facts"],
                 "stitched_pages": hit["stitched_pages"],
             })
+    n_featured_checks = check_featured_claims(featured_tables)
+    print(f"FEATURED SHELF | {len(featured)} datasets, {n_featured_checks} typed numbers checked against their rows")
 
     quality_audit = {
         "built_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),

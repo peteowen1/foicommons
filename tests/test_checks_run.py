@@ -79,3 +79,36 @@ def test_facts_file_says_per_fact_whether_a_check_ran():
     assert "COALESCE(checks_run(table_id), '') AS checks_run" in src
     assert "COALESCE(checks_run(table_id), '') <> '' AS checked" in src
     assert '"checked_facts": n_checked_facts' in src
+
+
+def _featured_tables(gp="115", total="1858.4"):
+    yrs = lambda v: [["2023-2024", "1", "1"], ["2024-2025", "1", v]]
+    return {
+        ex._TOTAL: ex._Table(ex._TOTAL, ["fy", "x", "total_value_m"], yrs(total)),
+        ex._FLAGGED: ex._Table(ex._FLAGGED, ["fy", "x", "total_value"], yrs("228.9")),
+        ex._CHARGES: ex._Table(ex._CHARGES, [
+            "agency", "rank", "requests_received", "requests_where_charges_notified",
+            "total_charges_notified_dollars", "total_charges_collected_dollars"], [
+            ["Department of Climate Change, Energy, the Environment and Water", "1", "403", "144", "40485", "19382"],
+            ["Department of Health, Disability and Ageing", "2", "811", "105", "29812", "13440"],
+            ["Department of Agriculture, Fisheries and Forestry", "3", "120", "34", "11215", "5860"]]),
+        ex._MBS: ex._Table(ex._MBS, ["service", "percent_of_mbs_fee"], [
+            ["GP consultations", gp], ["Out of hospital psychiatric specialist consultations", "145"]]),
+    }
+
+
+def test_featured_numbers_pass_on_the_figures_they_were_typed_from():
+    assert ex.check_featured_claims(_featured_tables()) == len(ex.FEATURED_CHECKS) >= 11
+
+
+@pytest.mark.parametrize("kw", [{"gp": "110"}, {"total": "1900.0"}, {"gp": "On average 115"}])
+def test_a_changed_or_unreadable_figure_fails_the_export(kw):
+    with pytest.raises(ex.FeaturedClaimWrong):
+        ex.check_featured_claims(_featured_tables(**kw))
+
+
+def test_a_featured_dataset_that_no_longer_matches_fails_the_export():
+    tables = _featured_tables()
+    del tables[ex._MBS]
+    with pytest.raises(ex.FeaturedClaimWrong):
+        ex.check_featured_claims(tables)

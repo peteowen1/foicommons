@@ -58,7 +58,7 @@ Living queue for foicommons. Read this first. Last updated 11 December 2026. His
    DONE 11 December: live page reworded (inthegame-blog PR 1558);
    (b) OCR check is not positional and is the only check on about 2,844 datasets; (c) repair prompt shows the
    failing sum; (d) save raw model responses; (e) placeholder-header tables; (f) DONE 10 December: harvester floors and cross-checks (ANAO, OAIC);
-   (g) hand-typed featured numbers. Done when: each is fixed or dropped with a reason in `docs/DECISIONS.md`.
+   (g) DONE 11 December: the export checks all 11 typed featured numbers against their rows and fails if one is wrong. Done when: each is fixed or dropped with a reason in `docs/DECISIONS.md`.
 4. OPEN **Small data fixes**:
    WGEA registry URL points at its IPS page
    (62 "documents" are mostly annual reports): point it at the disclosure-log section; open from squad run 12:
