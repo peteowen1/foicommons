@@ -106,8 +106,15 @@ Source: `data/public/quality_audit.json` (`datasets_by_checks_run`, `datasets_wi
 Still open from this work:
 - 583 datasets are listed as "verified" with no check that tested anything. Delisting is Pete's call.
 - Tables with placeholder headers (`col_a`, `col_2`): ID columns in them still publish as statistics.
-- `export_public_data.py` (stitching) reports `rows * (cols - 1)` as a dataset's fact count when it has no
-  facts. 12 published tables have none after the row-counter change.
+- `export_public_data.py` (stitching) shows `rows * (cols - 1)` as a dataset's fact count when it has no
+  facts. 422 of the 5,629 single-table datasets have no row in `verified_facts.parquet` but show a count
+  (16,646 in total); stitched datasets not counted. Source: `catalog_slim.json` `facts` against
+  `verified_facts.parquet` grouped by `table_id`.
+- Of the 583 no-check datasets, 568 are single tables and 371 of those have no facts; the other 197 carry
+  4,432 facts. None is on the featured shelf.
+- The 230 failed uploads: cause unknown (the FAIL lines were cut off by `tail`). The publisher change was
+  pushed without a review; it has offline tests (`tests/test_publish_public_r2.py`) and is in the queued
+  second review.
 - The blog repeats the old claim: `inthegame-blog/foi/foi-app.js:254` and the 9 December consultancy post,
   `index.qmd:15` (found by the ITG session; not changed).
 - A1, A3 to A7 and B1 to B3, B6, B7 are untouched.

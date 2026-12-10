@@ -32,3 +32,14 @@ Decisions for foicommons, newest first. Queue: `docs/NEXT-STEPS.md`.
   The id list stays under `data/pii/` and never goes in git or a published file. 612 files the exporter no
   longer produced were deleted from the bucket; values classed UNCLEAR stay published until a second pass
   classes them. Local record: `data/pii/REMOVED-2026-12-10.md`.
+- **The public site says which checks ran, not that every table was verified** (Pete, 10 December 2026).
+  A table is listed when every automated check that could run on it passed; `checks_run` names them and a
+  presence check with no numbers to test does not count. Columns that only number the rows are not
+  published as statistics; the number stays on the row as `column=value`. Evidence and counts:
+  `docs/reviews/2026-12-10-extraction-review.md`.
+- **No data on GitHub releases** (Pete, 10 December 2026). The `extract-backup` archives were publicly
+  downloadable once the repo went public; both were deleted and backups are local
+  (`data/backup/`, plus a copy in OneDrive Documents).
+- **ANAO refresh runs from the laptop** (10 December 2026). anao.gov.au times out for GitHub's runners with
+  the project User-Agent and a 3 s delay; the weekly workflow is switched off, not worked around. Pete has
+  still to choose between a scheduled task and running it by hand.
