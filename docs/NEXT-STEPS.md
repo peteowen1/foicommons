@@ -55,7 +55,7 @@ Living queue for foicommons. Read this first. Last updated 11 December 2026. His
 3. OPEN **Act on the 10 December extraction review** (`docs/reviews/2026-12-10-extraction-review.md`).
    Reviewed and check squad seed 19 run; fixed that day: `checks_run` on every public table, honest notice,
    row-counter columns, publisher. Open, in order: (a) the web page still says "100% OCR + arithmetic checked" and badges every row Verified:
-   see item 15 (`verified_datasets` now means the 5,140 checked ones);
+   DONE 11 December: live page reworded (inthegame-blog PR 1558);
    (b) OCR check is not positional and is the only check on about 2,844 datasets; (c) repair prompt shows the
    failing sum; (d) save raw model responses; (e) placeholder-header tables; (f) DONE 10 December: harvester floors and cross-checks (ANAO, OAIC);
    (g) hand-typed featured numbers. Done when: each is fixed or dropped with a reason in `docs/DECISIONS.md`.
@@ -99,6 +99,3 @@ Living queue for foicommons. Read this first. Last updated 11 December 2026. His
     `verified_facts.parquet` and the total `verified_facts` (221,314) include facts from the 583 unchecked
     datasets and 75 quality-gated tables. Renaming breaks the blog page. Done when: agreed with the ITG
     session and renamed, or a `checked` flag is added per fact.
-15. OPEN **Blog FOI wording is merged to inthegame-blog `dev` (PR 1556, `ccb18ed`) but not deployed.** The
-    live page still says "100% OCR + arithmetic checked" until Pete promotes `dev`. Done when: the live page
-    shows the new text; check then that OAIC and Royal Australian Mint (0 verified) still appear.
