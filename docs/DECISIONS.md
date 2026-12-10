@@ -28,3 +28,7 @@ Decisions for foicommons, newest first. Queue: `docs/NEXT-STEPS.md`.
 - **Registry drops logs on another agency's host** (8 October, `d203ba5`). ANAO has no log of its own, so its
   `foreign_logs_only` row is correct.
 - **`11_12-044__52 p17` Grants Unexpended**: (83,065) as printed (Pete); the total not reconciling is the source.
+- **Personal information is screened at export, and retired files are deleted from R2** (Pete, 10 December 2026).
+  The id list stays under `data/pii/` and never goes in git or a published file. 612 files the exporter no
+  longer produced were deleted from the bucket; values classed UNCLEAR stay published until a second pass
+  classes them. Local record: `data/pii/REMOVED-2026-12-10.md`.
