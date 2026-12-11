@@ -1,6 +1,7 @@
 """What the public export says was checked on each table (`checks_run`)."""
 from __future__ import annotations
 
+import re
 import sys
 from pathlib import Path
 
@@ -112,3 +113,22 @@ def test_a_featured_dataset_that_no_longer_matches_fails_the_export():
     del tables[ex._MBS]
     with pytest.raises(ex.FeaturedClaimWrong):
         ex.check_featured_claims(tables)
+
+
+@pytest.mark.parametrize("name,unnamed", [
+    ("col_2", True), ("column_5", True), ("col_a", True), ("c3", True), ("v3", True), ("Col 12", True),
+    ("unnamed_1", True), ("field_4", True),
+    ("colour", False), ("column_total", False), ("cost", False), ("c2c_payments", False), ("v8_engines", False),
+    ("redacted_1", False), ("col_2_total", False), ("fields", False), ("2021_22", False),
+])
+def test_only_columns_the_extraction_could_not_name_are_flagged(name, unnamed):
+    import duckdb
+    got = duckdb.connect().execute(
+        "SELECT regexp_full_match(lower(trim(?)), ?)", [name, ex.UNNAMED_COLUMN_RE]).fetchone()[0]
+    assert got is unnamed
+    assert bool(re.fullmatch(ex.UNNAMED_COLUMN_RE, name.strip().lower())) is unnamed
+
+
+def test_facts_file_flags_unnamed_columns():
+    src = Path(ex.__file__).read_text(encoding="utf-8")
+    assert "AS unnamed_column" in src and '"unnamed_column_facts": n_unnamed_facts' in src

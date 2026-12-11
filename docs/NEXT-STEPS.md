@@ -12,7 +12,7 @@ Living queue for foicommons. Read this first. Last updated 11 December 2026. His
   run used Gemini triage and vision over the scanned archive (commits `856cb41` to `b5d1022`).
   Rebuild: `python -P scripts/build_catalogue.py` then `python -P scripts/build_facts.py`.
 - **Phase 3 publish: live.** `scripts/export_public_data.py` (verified tables only, personal-information
-  screen) then `scripts/publish_public_r2.py`; 5,723 datasets and 221,314 facts (215,769 from a table where a check ran; `checked` column) on
+  screen) then `scripts/publish_public_r2.py`; 5,723 datasets and 221,314 facts (215,769 from a table where a check ran, `checked` column; 6,674 from a column with no real name, `unnamed_column` column) on
   data.inthegame.blog/foicommons (10 December). The repo is public.
 - **Backup: local only.** `data/backup/foicommons_extract_2026-12-10.tar.gz` (extract + catalogue). The
   GitHub release `extract-backup` is an empty draft: its archives were publicly downloadable once the repo
@@ -57,7 +57,7 @@ Living queue for foicommons. Read this first. Last updated 11 December 2026. His
    row-counter columns, publisher. Open, in order: (a) the web page still says "100% OCR + arithmetic checked" and badges every row Verified:
    DONE 11 December: live page reworded (inthegame-blog PR 1558);
    (b) OCR check is not positional and is the only check on about 2,844 datasets; (c) repair prompt shows the
-   failing sum; (d) save raw model responses; (e) placeholder-header tables; (f) DONE 10 December: harvester floors and cross-checks (ANAO, OAIC);
+   failing sum; (d) save raw model responses; (e) DONE 11 December: no ID columns found among unnamed columns; their 6,674 facts are flagged `unnamed_column`; (f) DONE 10 December: harvester floors and cross-checks (ANAO, OAIC);
    (g) DONE 11 December: the export checks all 11 typed featured numbers against their rows and fails if one is wrong. Done when: each is fixed or dropped with a reason in `docs/DECISIONS.md`.
 4. OPEN **Small data fixes**:
    WGEA registry URL points at its IPS page

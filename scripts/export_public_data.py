@@ -192,6 +192,11 @@ FEATURED_SPECS = [
 ]
 
 
+# A column the extraction could not name (col_2, column_5, c3, v3, unnamed_1, field_4). Facts from one
+# stay in the facts file, flagged unnamed_column, so a reader can leave them out (Pete, 11 December 2026).
+UNNAMED_COLUMN_RE = r"(col(umn)?[_ ]?([a-z]|\d{1,2})|[cvx]\d{1,2}|(unnamed|field)[_: ]*\d{0,2})"
+
+
 class FeaturedClaimWrong(RuntimeError):
     """A number typed into the featured shelf no longer matches the dataset it describes."""
 
@@ -636,6 +641,7 @@ def export_public(
         n_facts_total = 0
         n_verified_facts = 0
         n_checked_facts = 0
+        n_unnamed_facts = 0
         if has_facts:
             n_facts_total = int(con.execute("SELECT COUNT(*) FROM facts").fetchone()[0])
             # every text column of facts except the ids goes through the screen
@@ -654,7 +660,8 @@ def export_public(
                            -- check that could run passed, and for some tables none could. These two
                            -- columns say, per fact, what was tested on its source table.
                            COALESCE(checks_run(table_id), '') AS checks_run,
-                           COALESCE(checks_run(table_id), '') <> '' AS checked
+                           COALESCE(checks_run(table_id), '') <> '' AS checked,
+                           regexp_full_match(lower(trim("column")), '{UNNAMED_COLUMN_RE}') AS unnamed_column
                     FROM facts
                     WHERE layout = 'checked' AND check_status LIKE 'pass%'
                       AND table_id NOT IN {excluded_sql}
@@ -667,6 +674,11 @@ def export_public(
             n_checked_facts = int(con.execute(
                 "SELECT COUNT(*) FROM facts WHERE layout = 'checked' AND check_status LIKE 'pass%' "
                 f"AND table_id NOT IN {excluded_sql} AND COALESCE(checks_run(table_id), '') <> ''"
+            ).fetchone()[0])
+            n_unnamed_facts = int(con.execute(
+                "SELECT COUNT(*) FROM facts WHERE layout = 'checked' AND check_status LIKE 'pass%' "
+                f"AND table_id NOT IN {excluded_sql} "
+                f"""AND regexp_full_match(lower(trim("column")), '{UNNAMED_COLUMN_RE}')"""
             ).fetchone()[0])
 
         # 2. Fetch ONLY Verified vision tables for the public explorer (retires legacy pdfplumber!)
@@ -917,6 +929,7 @@ def export_public(
             "facts_total": n_facts_total,
             "verified_facts": n_verified_facts,
             "checked_facts": n_checked_facts,
+            "unnamed_column_facts": n_unnamed_facts,
             "verified_source_tables": len(raw_verified) - len(quarantined),
             # listed = verified + unchecked; a page that labels its whole list should read listed_datasets
             "verified_datasets": sum(1 for t in slim_catalog if t["tier"] == "verified"),

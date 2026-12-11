@@ -106,6 +106,7 @@ Source: `data/public/quality_audit.json` (`datasets_by_checks_run`, `datasets_wi
 Still open from this work:
 - 583 datasets are listed as "verified" with no check that tested anything. Delisting is Pete's call.
 - Tables with placeholder headers (`col_a`, `col_2`): ID columns in them still publish as statistics.
+  CHECKED 11 December: 6,674 facts in 86 tables; no ID column found; facts now flagged `unnamed_column`.
 - FIXED 10 December: the catalogue showed `rows * (cols - 1)` as a dataset's fact count when it had no
   facts. 431 datasets showed 17,770 invented facts; they now show 0. The "verified" totals
   (`verified_datasets`, `explorer_verified_tables`, per-agency counts) now count only the 5,140 checked

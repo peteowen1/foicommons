@@ -64,6 +64,11 @@ Decisions for foicommons, newest first. Queue: `docs/NEXT-STEPS.md`.
   `data/public/.export_unfinished` until every check has passed and the publisher refuses to upload while
   it exists. Found by the second code review: a mistyped suppression id used to fail the export only after
   the unscreened files were written.
+- **Facts from columns with no real name stay published, flagged** (Pete, 11 December 2026). 6,674 of
+  221,314 facts in 86 tables come from a column the extraction could not name (`col_2`, `column_5`, `c3`).
+  They keep their place in `verified_facts.parquet` with `unnamed_column` true, and the totals gained
+  `unnamed_column_facts`. Dropping them was the other option. The review's worry that ID columns hide
+  among them did not hold: the two tables whose values looked like IDs hold dollars and daily counts.
 - **`verified_facts.parquet` keeps its name; each fact says whether a check ran** (Pete, 11 December 2026).
   Renaming the file or the `verified_facts` total would break the blog page, so the file gained two
   columns, `checks_run` and `checked` (true when at least one check tested the fact's source table), and
