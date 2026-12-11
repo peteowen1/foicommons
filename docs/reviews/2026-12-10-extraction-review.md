@@ -39,6 +39,7 @@ are non-blank and do not start with `n/a`.
    with a tolerance above 0, 126 rules above 1, 238 tables with a skip pattern, 105 row-sum rules that tested one row.
 6. Raw model responses are not saved before parsing (`transcribe_vision.py:435-441`). 258 checkpoint rows
    are `gemini_recitation_block`, stored as if the page were redacted.
+   FIXED 11 December (first half): `call_gemini_extract` saves each reply and each API error before parsing.
 7. Smaller: `to_float` accepts `nan`; a resumed page is sent un-rotated (`:360-372`); 4 tables on disk have
    no checkpoint row; `verify_report.csv` joins by path with no content hash.
 

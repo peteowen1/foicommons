@@ -7,6 +7,8 @@ import sys
 from collections import Counter
 from pathlib import Path
 
+import pytest
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import dedup_triage_queue as dtq  # noqa: E402
 import transcribe_vision as tv  # noqa: E402
@@ -171,3 +173,78 @@ def test_cost_optimizations_flex_thinking_and_ocr_prefilter() -> None:
     table_ocr = [([[0, 0], [10, 0], [10, 10], [0, 10]], "2024 1,234 567 1,801 45.2% 99 100", 0.99)]
     assert tv.count_ocr_numeric_tokens(prose_ocr) == 2
     assert tv.count_ocr_numeric_tokens(table_ocr) >= 7
+
+
+# --- raw model replies are saved before parsing (extraction review item 6, 11 Dec 2026) ---
+
+class _FakeInteraction:
+    def __init__(self, text):
+        self.output_text = text
+        self.usage = None
+
+    def model_dump(self, mode="json"):
+        return {"output_text": self.output_text, "id": "fake"}
+
+
+class _FakeClient:
+    def __init__(self, replies):
+        self._replies = list(replies)
+        self.interactions = self
+
+    def create(self, **kwargs):
+        r = self._replies.pop(0)
+        if isinstance(r, Exception):
+            raise r
+        return _FakeInteraction(r)
+
+
+def _raw_files(folder):
+    import gzip
+    import json
+    return [json.load(gzip.open(f, "rt", encoding="utf-8")) for f in sorted(folder.glob("*.json.gz"))]
+
+
+_ITEM = {"source": "Agency", "reference": "R1", "title": "T", "page": 3, "dedup_key": "k", "rel_path": "a.pdf"}
+
+
+def test_reply_is_saved_exactly_as_received(tmp_path, monkeypatch):
+    text = '{"page_status": "no_tables"}'
+    monkeypatch.setattr(tv, "_get_client", lambda api_key=None: _FakeClient([text]))
+    parsed, _, _ = tv.call_gemini_extract(b"jpeg", _ITEM, "m", "high", raw_path=tmp_path / "p0003_extract")
+    assert parsed.page_status == "no_tables"
+    (rec,) = _raw_files(tmp_path)
+    assert rec["output_text"] == text and rec["interaction"]["id"] == "fake"
+    assert rec["request"]["page"] == 3 and rec["request"]["is_repair"] is False
+    assert len(rec["request"]["image_sha256"]) == 64 and "jpeg" not in str(rec["request"].get("image"))
+
+
+def test_reply_that_fails_to_parse_is_still_on_disk(tmp_path, monkeypatch):
+    monkeypatch.setattr(tv, "_get_client", lambda api_key=None: _FakeClient(["not json", "still not json"]))
+    monkeypatch.setattr(tv.time, "sleep", lambda s: None)
+    with pytest.raises(RuntimeError):
+        tv.call_gemini_extract(b"jpeg", _ITEM, "m", "high", max_retries=2, raw_path=tmp_path / "p0003_extract")
+    recs = _raw_files(tmp_path)
+    assert [r["output_text"] for r in recs] == ["not json", "still not json"]   # one file per attempt, no extras
+    assert [r["attempt"] for r in recs] == [1, 2]
+
+
+def test_a_blocked_page_keeps_what_the_api_said(tmp_path, monkeypatch):
+    monkeypatch.setattr(tv, "_get_client", lambda api_key=None: _FakeClient([ValueError("400 RECITATION block")]))
+    parsed, _, _ = tv.call_gemini_extract(b"jpeg", _ITEM, "m", "high", raw_path=tmp_path / "p0003_extract")
+    assert parsed.skip_reason == "gemini_recitation_block"
+    (rec,) = _raw_files(tmp_path)
+    assert rec["error"] == "400 RECITATION block" and rec["error_type"] == "ValueError"
+
+
+def test_a_failed_save_does_not_lose_the_page(tmp_path, monkeypatch, capsys):
+    blocker = tmp_path / "file"
+    blocker.write_text("x")
+    monkeypatch.setattr(tv, "_get_client", lambda api_key=None: _FakeClient(['{"page_status": "no_tables"}']))
+    parsed, _, _ = tv.call_gemini_extract(b"jpeg", _ITEM, "m", "high", raw_path=blocker / "sub" / "p0003_extract")
+    assert parsed.page_status == "no_tables"
+    assert "raw model reply not saved" in capsys.readouterr().out
+
+
+def test_both_calls_in_the_page_loop_pass_a_raw_path():
+    src = Path(tv.__file__).read_text(encoding="utf-8")
+    assert src.count("raw_path=raw_stem.with_name(") == 2 and src.count("call_gemini_extract(") == 3

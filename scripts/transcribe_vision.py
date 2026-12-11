@@ -32,6 +32,8 @@ from __future__ import annotations
 import argparse
 import base64
 import csv
+import gzip
+import hashlib
 import io
 import json
 import os
@@ -380,6 +382,41 @@ def render_page_and_ocr(
     return buf.getvalue(), rotated, ocr_nums
 
 
+def save_raw_response(raw_path: Path | None, attempt: int, record: dict[str, Any]) -> Path | None:
+    """Write one model reply exactly as received, gzipped, before anything parses it.
+
+    One file per API call (a retry gets its own). A page that fails to parse, is blocked, or later turns
+    out wrong can then be re-read without paying for the call again. A failed write is reported and does
+    not stop the page: the reply is still parsed and used.
+    """
+    if raw_path is None:
+        return None
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
+    path = raw_path.with_name(f"{raw_path.name}_{stamp}_a{attempt + 1}.json.gz")
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_name(path.name + ".part")
+        with gzip.open(tmp, "wt", encoding="utf-8") as fh:
+            json.dump(record, fh, ensure_ascii=False, default=str)
+        tmp.replace(path)
+        return path
+    except OSError as exc:
+        print(f"WARNING: raw model reply not saved to {path}: {exc}", flush=True)
+        return None
+
+
+def _interaction_dump(interaction: Any) -> Any:
+    """Everything the API returned, as plain data; falls back to repr if the object cannot be dumped."""
+    for name in ("model_dump", "to_dict", "dict"):
+        fn = getattr(interaction, name, None)
+        if callable(fn):
+            try:
+                return fn(mode="json") if name == "model_dump" else fn()
+            except Exception:
+                continue
+    return repr(interaction)
+
+
 def call_gemini_extract(
     jpeg_bytes: bytes,
     item: dict[str, Any],
@@ -390,8 +427,12 @@ def call_gemini_extract(
     extra_hint: str = "",
     service_tier: str = "flex",
     thinking_level: str = "minimal",
+    raw_path: Path | None = None,
 ) -> tuple[PageExtraction, int, int]:
-    """Call Gemini Interactions API with inline JPEG, Flex tier, thinking_level, and Pydantic schema."""
+    """Call Gemini Interactions API with inline JPEG, Flex tier, thinking_level, and Pydantic schema.
+
+    raw_path: file stem (no extension) under which every reply, and every error, is saved before parsing.
+    """
     client = _get_client(api_key)
     b64 = base64.b64encode(jpeg_bytes).decode("ascii")
     context = (
@@ -406,8 +447,21 @@ def call_gemini_extract(
     schema = PageExtraction.model_json_schema()
     eff_thinking = resolve_thinking_level(model, thinking_level)
 
+    request_record = {
+        "model": model, "resolution": resolution, "service_tier": service_tier, "thinking_level": eff_thinking,
+        "prompt": context, "image_sha256": hashlib.sha256(jpeg_bytes).hexdigest(), "image_bytes": len(jpeg_bytes),
+        "dedup_key": item.get("dedup_key"), "page_sha256": item.get("page_sha256"), "doc_id": item.get("doc_id"),
+        "file": item.get("rel_path"), "page": item.get("page"), "is_repair": bool(extra_hint),
+    }
+
+    def _save(attempt: int, **reply: Any) -> None:
+        save_raw_response(raw_path, attempt, {
+            "at": datetime.now(timezone.utc).isoformat(timespec="seconds"), "attempt": attempt + 1,
+            "request": request_record, **reply})
+
     last_err: Exception | None = None
     for attempt in range(max_retries):
+        saved = False
         try:
             kwargs: dict[str, Any] = {
                 "model": model,
@@ -434,6 +488,9 @@ def call_gemini_extract(
                 kwargs["service_tier"] = service_tier
             interaction = client.interactions.create(**kwargs)
             raw_text = interaction.output_text or ""
+            # saved before parsing: a reply that fails validation below is the one most worth keeping
+            _save(attempt, output_text=raw_text, interaction=_interaction_dump(interaction))
+            saved = True
             parsed = PageExtraction.model_validate_json(raw_text)
             usage = getattr(interaction, "usage", None)
             in_tok = int(getattr(usage, "total_input_tokens", None) or getattr(usage, "input_tokens", 0) or 0)
@@ -442,6 +499,8 @@ def call_gemini_extract(
         except Exception as exc:
             last_err = exc
             msg = str(exc).lower()
+            if not saved:   # the API call itself failed (block, quota, network): keep what it said
+                _save(attempt, error_type=type(exc).__name__, error=str(exc))
             # Stop immediately on billing / quota depletion (HTTP 402) without wasting retries
             if "402" in msg or "payment_required" in msg or "prepayment credits are depleted" in msg:
                 raise RuntimeError(f"BILLING_402: {exc}") from exc
@@ -593,6 +652,7 @@ def main(argv: list[str] | None = None) -> int:
         src_slug = slug(item.get("source") or "unknown", 80)
         pg = int(item["page"])
         ocr_path = out_dir / "ocr" / src_slug / fkey / f"p{pg:04d}.json"
+        raw_stem = out_dir / "raw_responses" / src_slug / fkey / f"p{pg:04d}"
         jpeg_bytes, rotated, ocr_nums = render_page_and_ocr(
             pdf_path=item["file"],
             page=pg,
@@ -632,6 +692,7 @@ def main(argv: list[str] | None = None) -> int:
             api_key=api_key,
             service_tier=args.service_tier,
             thinking_level=args.thinking_level,
+            raw_path=raw_stem.with_name(raw_stem.name + "_extract"),
         )
         call_cost = estimate_cost_usd(args.model, in_tok, out_tok, args.service_tier)
         ocr_rel = [ocr_path.as_posix()] if (not args.skip_ocr and ocr_path.exists()) else []
@@ -678,6 +739,7 @@ def main(argv: list[str] | None = None) -> int:
                     extra_hint=hint,
                     service_tier=args.service_tier,
                     thinking_level=args.repair_thinking_level,
+                    raw_path=raw_stem.with_name(raw_stem.name + "_repair"),
                 )
                 in_tok += in2
                 out_tok += out2
