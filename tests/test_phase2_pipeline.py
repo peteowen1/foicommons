@@ -232,6 +232,7 @@ def test_a_blocked_page_keeps_what_the_api_said(tmp_path, monkeypatch):
     monkeypatch.setattr(tv, "_get_client", lambda api_key=None: _FakeClient([ValueError("400 RECITATION block")]))
     parsed, _, _ = tv.call_gemini_extract(b"jpeg", _ITEM, "m", "high", raw_path=tmp_path / "p0003_extract")
     assert parsed.skip_reason == "gemini_recitation_block"
+    assert parsed.page_status == tv.MODEL_REFUSED != "redacted_or_unreadable" and parsed.tables == []
     (rec,) = _raw_files(tmp_path)
     assert rec["error"] == "400 RECITATION block" and rec["error_type"] == "ValueError"
 
@@ -248,3 +249,14 @@ def test_a_failed_save_does_not_lose_the_page(tmp_path, monkeypatch, capsys):
 def test_both_calls_in_the_page_loop_pass_a_raw_path():
     src = Path(tv.__file__).read_text(encoding="utf-8")
     assert src.count("raw_path=raw_stem.with_name(") == 2 and src.count("call_gemini_extract(") == 3
+
+
+def test_the_model_cannot_choose_the_refused_status():
+    assert tv.MODEL_REFUSED not in str(tv.PageExtraction.model_json_schema())
+
+
+def test_old_and_new_refused_rows_are_both_recognised():
+    assert tv.is_refused({"page_status": "model_refused"})
+    assert tv.is_refused({"page_status": "redacted_or_unreadable", "skip_reason": "gemini_recitation_block"})
+    assert not tv.is_refused({"page_status": "redacted_or_unreadable", "skip_reason": "almost entirely redacted"})
+    assert not tv.is_refused({"page_status": "tables"})

@@ -382,6 +382,22 @@ def render_page_and_ocr(
     return buf.getvalue(), rotated, ocr_nums
 
 
+# The API refused the page (a recitation or content block). Nothing is known about the page itself, so it is
+# not "redacted_or_unreadable"; 258 pages were stored that way until 11 December 2026. This status is set by
+# the script only: it is not in the schema the model fills in, so the model cannot choose it.
+MODEL_REFUSED = "model_refused"
+
+
+def refused_page(reason: str = "gemini_recitation_block") -> PageExtraction:
+    return PageExtraction.model_construct(page_status=MODEL_REFUSED, skip_reason=reason, tables=[])
+
+
+def is_refused(ckpt_row: dict[str, Any]) -> bool:
+    """A checkpoint row for a page the API refused, under the current status or the pre-11-December label."""
+    return (ckpt_row.get("page_status") == MODEL_REFUSED
+            or "recitation_block" in str(ckpt_row.get("skip_reason") or ""))
+
+
 def save_raw_response(raw_path: Path | None, attempt: int, record: dict[str, Any]) -> Path | None:
     """Write one model reply exactly as received, gzipped, before anything parses it.
 
@@ -506,7 +522,7 @@ def call_gemini_extract(
                 raise RuntimeError(f"BILLING_402: {exc}") from exc
             # Do not retry deterministic safety/recitation HTTP 400 blocks (wastes 5x API calls & ~60s)
             if "recitation" in msg or "prohibited_content" in msg:
-                return PageExtraction(page_status="redacted_or_unreadable", skip_reason="gemini_recitation_block"), 0, 0
+                return refused_page(), 0, 0
             if attempt + 1 < max_retries:
                 time.sleep(min(2.0 * (2**attempt), 30.0))
     raise RuntimeError(f"Gemini extraction failed after {max_retries} attempts: {last_err}") from last_err
@@ -552,6 +568,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--queue", type=Path, default=DEFAULT_QUEUE, help="Deduplicated queue JSON")
     ap.add_argument("--out-dir", type=Path, default=DEFAULT_OUT_DIR, help="Output vision directory")
     ap.add_argument("--pilot-dir", type=Path, default=None, help="Optional isolated output dir (e.g. data/extract/vision/pilot/gemini_p2)")
+    ap.add_argument("--retry-refused", action="store_true",
+                    help="Send pages the API refused last time again (default: skip them like any finished page)")
     ap.add_argument("--source", action="append", help="Filter to agency source(s), repeatable")
     ap.add_argument("--min-p-stats", type=float, default=0.50, help="Minimum p_stats threshold (default 0.50)")
     ap.add_argument("--sort-by-p-stats", action="store_true", help="Process highest-confidence p_stats pages first")
@@ -589,6 +607,12 @@ def main(argv: list[str] | None = None) -> int:
     multi_ref_counts = Counter({k: len(v) for k, v in pdf_by_ref.items()})
 
     done, tot_in, tot_out, prev_cost = load_checkpoint(ckpt_path)
+    n_refused = sum(1 for r in done.values() if is_refused(r))
+    if n_refused:
+        print(f"CHECKPOINT | {n_refused} pages the API refused "
+              f"({'will be sent again' if args.retry_refused else 'skipped; --retry-refused sends them again'})")
+    if args.retry_refused:
+        done = {k: r for k, r in done.items() if not is_refused(r)}
     eligible = [
         r for r in queue
         if float(r.get("p_stats") or 0.0) >= args.min_p_stats
@@ -823,7 +847,8 @@ def main(argv: list[str] | None = None) -> int:
         f"DONE | pages={stats['pages']} tables={stats['tables']} repaired={stats['repaired']} "
         f"ocr_skip={stats['ocr_skipped']} errors={stats['errors']} "
         f"| statuses={{tables:{stats['status_tables']}, no_tables:{stats['status_no_tables']}, "
-        f"research:{stats['status_research_table']}, redacted:{stats['status_redacted_or_unreadable']}}} "
+        f"research:{stats['status_research_table']}, redacted:{stats['status_redacted_or_unreadable']}, "
+        f"model_refused:{stats['status_' + MODEL_REFUSED]}}} "
         f"| elapsed={dt:.1f}s | run_cost=${run_cost:.4f} (total_with_prior=${prev_cost + run_cost:.4f})"
     )
 
