@@ -36,6 +36,11 @@ are non-blank and do not start with `n/a`.
    replaces the first read and deletes it (`:685-692`). Reviewer count: 640 passed tables carry the repair model.
    FIXED 12 December for new runs: the repair prompt is a fixed text with no failing cell or sum (`REPAIR_HINT`).
    Count confirmed: 640 published tables, 20,166 facts; 17 of those tables (290 facts) have no OCR or text-layer check.
+   CHECKED 12 December: those 17 tables were compared by eye with their PDF pages. 15 tables (278 facts):
+   every published cell matches the page. 2 tables (12 facts): every value cell is the word "redacted", so
+   there is no number to check; pages not opened. No wrong digit found. Page images and the list:
+   `data/review/repaired17/` (local, not in git). One of the 15 prints a row total (6) that its own row
+   (2 + 2 + 1) does not add to; the table copies the page correctly.
 5. Arithmetic rules, tolerance and skip pattern are chosen by the transcribing model with no cap
    (`transcribe_vision.py:95-100, 222-252`; `vision_tools.py:424-459`). Reviewer counts: 756 passed tables
    with a tolerance above 0, 126 rules above 1, 238 tables with a skip pattern, 105 row-sum rules that tested one row.
