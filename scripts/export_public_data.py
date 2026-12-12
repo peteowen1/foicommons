@@ -54,7 +54,7 @@ DEFAULT_VERIFY = DATA / "extract" / "vision" / "verify_report.csv"
 DEFAULT_COUNTERS = DATA / "catalogue" / "counter_columns.csv"
 
 # verify_report.csv column -> the name published in `checks_run`
-CHECK_NAMES = {"text_layer": "text layer", "ocr": "OCR", "ab_agree": "two readings",
+CHECK_NAMES = {"text_layer": "text layer", "ocr": "OCR", "ocr_position": "OCR position", "ab_agree": "two readings",
                "row_sums": "row sums", "col_totals": "column totals"}
 ARITHMETIC = {"row sums", "column totals"}
 
@@ -104,6 +104,8 @@ def checks_for(vrow: dict[str, str], rows: list[list[str]]) -> list[str]:
         v = (vrow.get(col) or "").strip()
         if not v or v.startswith("n/a"):
             continue
+        if col == "ocr_position" and v != "pass":
+            continue        # "not confirmed" is not a failure and not a check that passed: say nothing
         if col == "ocr" and numbers_testable(rows, lone_digits=False) == 0:
             continue
         if col == "text_layer" and numbers_testable(rows, lone_digits=True) == 0:

@@ -132,3 +132,11 @@ def test_only_columns_the_extraction_could_not_name_are_flagged(name, unnamed):
 def test_facts_file_flags_unnamed_columns():
     src = Path(ex.__file__).read_text(encoding="utf-8")
     assert "AS unnamed_column" in src and '"unnamed_column_facts": n_unnamed_facts' in src
+
+
+# ---- where on the page a number sits (OCR position), 12 December 2026 ----
+
+def test_position_pass_is_named_and_not_confirmed_is_silent():
+    assert ex.checks_for(vrow(ocr="pass", ocr_position="pass"), NUMS) == ["OCR", "OCR position"]
+    assert ex.checks_for(vrow(ocr="pass", ocr_position="not confirmed (2/9 rows)"), NUMS) == ["OCR"]
+    assert ex.checks_for(vrow(ocr="pass", ocr_position="n/a (table spans several pages)"), NUMS) == ["OCR"]

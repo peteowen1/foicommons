@@ -348,9 +348,125 @@ def ocr_missing(meta, rows):
     return cells, n
 
 
+# ---- where on the page a number sits (the OCR check above only asks whether it is on the page at all) ----
+# Measured 12 December 2026 (scripts/ocr_position_report.py): a one-digit change to a published cell still
+# passed the OCR check 15.0% of the time (12,389 of 82,612) and a swap of two cells always did. Under the rule
+# below 0.9% of the digit changes passed (712). The rule also fails about 10% of tables the sums check confirms
+# (stacked cells, wrapped rows, merged OCR boxes), so it only ever ADDS a check name to a table. It never fails one.
+
+def _box_tokens(s):
+    """The numbers one OCR box holds, built as ocr_missing builds them for a whole page."""
+    tokens, runs = set(), set()
+    for run in re.findall(r"\d[\d,.]*\d|\d", s):
+        tail = len(re.split(r"[,.]", run)[-1]) if re.search(r"[,.]", run) else 0
+        runs.add((re.sub(r"\D", "", run), tail))
+    for t in NUM_TOKEN.findall(s.replace(" ", "").replace(",.", ".")):
+        t = t.replace(",", "").rstrip(".")
+        tokens.add(t)
+        if re.fullmatch(r"\d{1,3}\.\d{3}", t):
+            tokens.add(t.replace(".", ""))
+    tokens |= {(t.rstrip("0").rstrip(".") if "." in t else t) for t in tokens}
+    return tokens, runs
+
+
+def box_sees(box, v):
+    tokens, runs = box[4], box[5]
+    dz = v.rstrip("0").rstrip(".") if "." in v else v
+    if v in tokens or dz in tokens:
+        return True
+    d = re.sub(r"\D", "", v)
+    dec = len(v.split(".")[1]) if "." in v else 0
+    return any((d, t) in runs for t in ((dec,) if dec else (0, 3)))
+
+
+def load_boxes(path):
+    """OCR boxes that hold a digit: (left, right, middle height, box height, tokens, digit runs)."""
+    out = []
+    with open(path, encoding="utf-8") as fh:
+        for quad, s, _ in json.load(fh):
+            if not re.search(r"\d", s):
+                continue
+            xs, ys = [q[0] for q in quad], [q[1] for q in quad]
+            out.append((min(xs), max(xs), (min(ys) + max(ys)) / 2, max(ys) - min(ys), *_box_tokens(s)))
+    return out
+
+
+def checked_value(v):
+    """The normalised number the OCR check tests for this cell, or None (text, or a lone digit)."""
+    if not NUM_CELL.match(v.strip().replace(" ", "")):
+        return None
+    nv = norm(v).strip("()").lstrip("-")
+    return None if re.fullmatch(r"\d", nv) else nv
+
+
+_SEEN = {}
+
+
+def seen_in(boxes, v):
+    """The boxes that hold this number. Remembered per page: the same numbers are asked for many times."""
+    if _SEEN.get("boxes") is not boxes:
+        _SEEN.clear()
+        _SEEN["boxes"] = boxes
+    if v not in _SEEN:
+        _SEEN[v] = [b for b in boxes if box_sees(b, v)]
+    return _SEEN[v]
+
+
+def row_line(vals, boxes, min_y):
+    """The highest printed line at or below min_y holding every value of the row, left to right. None if none."""
+    cands = [seen_in(boxes, v) for v in vals]
+    if not all(cands):
+        return None
+    for b0 in sorted(cands[0], key=lambda b: b[2]):
+        y0, tol = b0[2], max(b0[3], 8) * 0.7
+        if y0 < min_y:
+            continue
+        right_edge, ok = float("-inf"), True
+        for c in cands:
+            # same line, and wholly to the right of the box the last cell used: one printed number confirms one
+            # cell, and a box OCR merged from two columns cannot confirm either order (2 px of overlap allowed)
+            on = [b for b in c if abs(b[2] - y0) <= tol and b[0] >= right_edge - 2]
+            if not on:
+                ok = False
+                break
+            right_edge = min(b[1] for b in on)      # the box ending furthest left leaves most room for the rest
+        if ok:
+            return y0
+    return None
+
+
+def score_rows(rows_vals, boxes):
+    """Per row with a checked value: (does the positional rule hold, the lowest y the row was allowed to start at)."""
+    res, floors, min_y = [], [], -1.0
+    for vals in rows_vals:
+        if not vals:
+            continue
+        y = row_line(vals, boxes, min_y)
+        res.append(y is not None)
+        floors.append(min_y)
+        if y is not None:
+            min_y = y + 1.0     # the next row must sit lower on the page
+    return res, floors
+
+
+def ocr_position(meta, rows):
+    """Does every row's numbers sit on one printed line, in column order, with rows running down the page?
+    Returns "pass", "not confirmed (k/n rows)" or "n/a (why)". Informational: check_table never fails a table on it."""
+    if len(meta.get("ocr") or []) != 1:
+        return "n/a (table spans several pages)"
+    rows_vals = [[cv for v in r.values() if (cv := checked_value(v)) is not None] for r in rows]
+    scored = [v for v in rows_vals if v]
+    # a row with one number only tests that rows run down the page; the label is for tables where at least
+    # half the scored rows have two numbers to line up
+    if 2 * sum(len(v) >= 2 for v in scored) < max(len(scored), 1):
+        return "n/a (under half the rows have two checked numbers)"
+    ok, _ = score_rows(rows_vals, load_boxes(meta["ocr"][0]))
+    return "pass" if all(ok) else f"not confirmed ({ok.count(False)}/{len(ok)} rows)"
+
+
 def check_table(base, meta):
     """Returns dict of check results for one table (base = path without extension)."""
-    res = {"table": base, "text_layer": "", "ocr": "", "ab_agree": "", "row_sums": "", "col_totals": "", "status": "", "detail": ""}
+    res = {"table": base, "text_layer": "", "ocr": "", "ocr_position": "", "ab_agree": "", "row_sums": "", "col_totals": "", "status": "", "detail": ""}
     detail = []
     a, b, final = f"{base}.A.csv", f"{base}.B.csv", f"{base}.csv"
 
@@ -413,6 +529,8 @@ def check_table(base, meta):
         else:
             res["ocr"] = "pass"
         detail += [f"not in OCR: line {ln} {col} = {v}" for ln, col, v in left[:10]]
+        if res["ocr"] == "pass":       # not when cells were confirmed another way: OCR does not hold them at all
+            res["ocr_position"] = ocr_position(meta, rows)
         # Scanned PDFs often carry a watermark/header text layer or broken ToUnicode CMap (>50% of
         # OCR-verified numbers absent from pdftotext). When independent OCR passes, do not let a
         # broken/header-only text layer veto the table.
@@ -460,10 +578,15 @@ def check_table(base, meta):
 
     checks = [res[k] for k in ("text_layer", "ocr", "ab_agree", "row_sums", "col_totals")]
     ran = [c for c in checks if c and not c.startswith("n/a")]
+    if meta.get("known_error"):      # said first in the detail whatever the status ends up as
+        detail.insert(0, "known error: " + str(meta["known_error"]))
     if "pending" in ran:
-        res["status"], res["detail"] = "pending", "; ".join(detail)
+        res["status"], res["detail"] = ("flag" if meta.get("known_error") else "pending"), "; ".join(detail)
         return res
     res["status"] = "pass" if ran and all(c.startswith("pass") for c in ran) else ("flag" if ran else "unchecked")
+    # A person found a wrong cell that every automatic check passed: the table stays flagged until re-transcribed.
+    if meta.get("known_error"):
+        res["status"] = "flag"
     res["detail"] = "; ".join(detail)
     return res
 

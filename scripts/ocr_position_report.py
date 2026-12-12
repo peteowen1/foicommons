@@ -15,7 +15,6 @@ import collections
 import json
 import os
 import random
-import re
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -25,95 +24,16 @@ import vision_tools as vt  # noqa: E402
 PER_TABLE = "data/review/ocr_position_tables.jsonl"
 
 
-def box_tokens(s: str):
-    """The numbers one OCR box holds, built exactly as vision_tools.ocr_missing builds them for a page."""
-    tokens, runs = set(), set()
-    for run in re.findall(r"\d[\d,.]*\d|\d", s):
-        tail = len(re.split(r"[,.]", run)[-1]) if re.search(r"[,.]", run) else 0
-        runs.add((re.sub(r"\D", "", run), tail))
-    for t in vt.NUM_TOKEN.findall(s.replace(" ", "").replace(",.", ".")):
-        t = t.replace(",", "").rstrip(".")
-        tokens.add(t)
-        if re.fullmatch(r"\d{1,3}\.\d{3}", t):
-            tokens.add(t.replace(".", ""))
-    tokens |= {(t.rstrip("0").rstrip(".") if "." in t else t) for t in tokens}
-    return tokens, runs
+box_sees, load_boxes, checked_value, seen_in, row_line = vt.box_sees, vt.load_boxes, vt.checked_value, vt.seen_in, vt.row_line
+score_table = vt.score_rows
 
 
-def box_sees(box, v: str) -> bool:
-    tokens, runs = box[4], box[5]
-    dz = v.rstrip("0").rstrip(".") if "." in v else v
-    if v in tokens or dz in tokens:
-        return True
-    d = re.sub(r"\D", "", v)
-    dec = len(v.split(".")[1]) if "." in v else 0
-    return any((d, t) in runs for t in ((dec,) if dec else (0, 3)))
-
-
-def load_boxes(path: str):
-    out = []
-    for quad, s, _ in json.load(open(path, encoding="utf-8")):
-        if not re.search(r"\d", s):
-            continue
-        xs, ys = [q[0] for q in quad], [q[1] for q in quad]
-        out.append((min(xs), max(xs), (min(ys) + max(ys)) / 2, max(ys) - min(ys), *box_tokens(s)))
-    return out
-
-
-def checked_value(v: str):
-    """The normalised number the OCR check would test for this cell, or None (text, or a lone digit)."""
-    if not vt.NUM_CELL.match(v.strip().replace(" ", "")):
-        return None
-    nv = vt.norm(v).strip("()").lstrip("-")
-    return None if re.fullmatch(r"\d", nv) else nv
-
-
-_SEEN: dict = {}
-
-
-def seen_in(boxes, v: str):
-    """The boxes that hold this number. Remembered per page, because the tests ask for the same numbers many times."""
-    if _SEEN.get("boxes") is not boxes:
-        _SEEN.clear()
-        _SEEN["boxes"] = boxes
-    if v not in _SEEN:
-        _SEEN[v] = [b for b in boxes if box_sees(b, v)]
-    return _SEEN[v]
-
-
-def row_line(vals: list[str], boxes, min_y: float):
-    """The highest printed line at or below min_y holding every value of the row, left to right. None if none."""
-    cands = [seen_in(boxes, v) for v in vals]
-    if not all(cands):
-        return None
-    for b0 in sorted(cands[0], key=lambda b: b[2]):
-        y0, tol = b0[2], max(b0[3], 8) * 0.7
-        if y0 < min_y:
-            continue
-        x_prev, ok = -1.0, True
-        for c in cands:
-            on = [b for b in c if abs(b[2] - y0) <= tol and b[1] >= x_prev]   # same line, not left of the last cell
-            if not on:
-                ok = False
-                break
-            x_prev = min(b[0] for b in on)
-        if ok:
-            return y0
-    return None
-
-
-def score_table(rows_vals: list[list[str]], boxes):
-    """Per row with a checked value: (does the positional rule hold, the lowest y the row was allowed to start at)."""
-    res, floors, min_y = [], [], -1.0
-    for vals in rows_vals:
-        if not vals:
-            continue
-        y = row_line(vals, boxes, min_y)
-        res.append(y is not None)
-        floors.append(min_y)
-        if y is not None:
-            min_y = y + 1.0     # the next row must sit lower on the page
-    return res, floors
+def group_of(checks_run: str) -> str:
+    """Which other checks a table has. The position label itself is left out: it is what is being measured."""
+    other = [c for c in checks_run.split("; ") if c != "OCR position"]
+    if other == ["OCR"]:
+        return "OCR only"
+    return "OCR + sums" if any("sums" in c or "totals" in c for c in other) else "OCR + text layer"
 
 
 def main() -> int:
@@ -152,7 +72,7 @@ def main() -> int:
         if tid in done:
             continue
         random.seed(tid)
-        grp = "OCR only" if pub[tid] == "OCR" else ("OCR + sums" if "sums" in pub[tid] or "totals" in pub[tid] else "OCR + text layer")
+        grp = group_of(pub[tid])
         s = collections.Counter()
         tfails = []
         done[tid] = {"table_id": tid, "group": grp, "counts": s, "fails": tfails}
@@ -228,7 +148,7 @@ def main() -> int:
     random.seed(12)
     for tid in sorted(done):
         if tid in paths:
-            S[done[tid]["group"]].update(done[tid]["counts"])
+            S[group_of(pub[tid])].update(done[tid]["counts"])
             fails += [tuple(f) for f in done[tid]["fails"]]
     for grp, s in S.items():
         print(f"\n== {grp}")

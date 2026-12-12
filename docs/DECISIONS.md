@@ -64,6 +64,20 @@ Decisions for foicommons, newest first. Queue: `docs/NEXT-STEPS.md`.
   `data/public/.export_unfinished` until every check has passed and the publisher refuses to upload while
   it exists. Found by the second code review: a mistyped suppression id used to fail the export only after
   the unscreened files were written.
+- **Where a number sits on the page is an extra check, never a gate** (Pete, 12 December 2026). The OCR
+  check passes a number found anywhere on the page: a one-digit change to a published cell still passed
+  15.0% of the time (12,389 of 82,612) and two swapped cells always did. A rule that wants each row's
+  numbers on one printed line, each in its own OCR box, in column order, rows running down the page, let
+  0.9% of those digit changes through (712 of 82,612). It also fails about 10% of upright tables that the
+  sums check confirms (124 of 1,248), and 12 of 14 failing rows looked at by eye were correct (stacked
+  cells, wrapped rows, merged cells). So a table that passes gains `OCR position` in `checks_run` (3,258
+  tables, 129,624 facts) and a table that does not keeps the label it had. "Leave the check alone" and
+  "demote tables that fail" (then 218 tables, 12,390 facts, mostly correct) were the other options. The
+  by-eye look and the 218 used a looser first version of the rule; a code review tightened it the same day. Measured by `scripts/ocr_position_report.py`.
+- **A table with a cell known to be wrong is withheld until re-transcribed** (Pete, 12 December 2026). The
+  by-eye look found one: table `66a09bbc26b0` publishes a ranking as 11 where the scanned page shows one
+  digit. Its meta file carries `known_error`, which makes `check_table` flag it whatever the other checks
+  say; its 8 facts left the public data. "Fix the cell by hand" and "leave it" were the other options.
 - **The repair read is blind** (Pete, 12 December 2026). When a table's first transcription fails a check,
   the second read is told only that a check flagged the page: no cell, no value, no sum. It used to get the
   failing cells and sums. "Say where, not what" and "leave as is" were the other options. The first read's

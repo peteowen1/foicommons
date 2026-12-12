@@ -32,6 +32,18 @@ are non-blank and do not start with `n/a`.
    them with no other check; 1,018 more with 1 to 4 cells tested.
 3. The OCR check is not positional: a cell passes if its digits appear anywhere on the page
    (`vision_tools.py:310-346`). Sole check on 3,471 tables.
+   MEASURED 12 December (`python3 -P scripts/ocr_position_report.py --sample-fails 25`): on the 2,963
+   public tables whose only check is OCR, a one-digit change to a cell still passes 15.0% of the time
+   (12,389 of 82,612); a swap of two cells passes every time; 16,213 of 102,655 numeric cells (15.8%) are
+   lone digits the check never tests. Under the position rule 0.9% of the digit changes pass (712), 1.4% of
+   swaps with the cell above (816 of 59,735) and 0.5% of swaps with the next number in the row (269 of
+   50,303). The 3,471 here was not reproduced: the count on 12 December is 2,963.
+   FIXED 12 December, as an addition only: `ocr_position` in `vision_tools.py` asks that each row's numbers
+   sit on one printed line in column order. Tables that pass gain `OCR position` in `checks_run` (3,258
+   tables). Tables that do not are left as they were, because the rule also fails about 10% of upright
+   tables the sums check confirms (124 of 1,248). Lone digits are still untested by either rule.
+   CHECKED 12 December: 14 rows failing a looser first version of the rule were compared by eye with their pages. 12 correct, 1 a
+   merged cell copied down each row (faithful), 1 wrong (table `66a09bbc26b0`, now withheld).
 4. The repair call is given the failing sums in its prompt (`transcribe_vision.py:664-671`) [confirmed],
    replaces the first read and deletes it (`:685-692`). Reviewer count: 640 passed tables carry the repair model.
    FIXED 12 December for new runs: the repair prompt is a fixed text with no failing cell or sum (`REPAIR_HINT`).
