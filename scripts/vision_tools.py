@@ -579,14 +579,16 @@ def check_table(base, meta):
 
     checks = [res[k] for k in ("text_layer", "ocr", "ab_agree", "row_sums", "col_totals")]
     ran = [c for c in checks if c and not c.startswith("n/a")]
-    if meta.get("known_error"):      # said first in the detail whatever the status ends up as
-        detail.insert(0, "known error: " + str(meta["known_error"]))
+    # A person's call that outranks the checks: `known_error` (a cell found wrong) or `withheld` (correct but
+    # not fit to publish, such as a table whose row labels are all redacted). Said first in the detail.
+    held = [f"{label}: {meta[key]}" for key, label in (("known_error", "known error"), ("withheld", "withheld")) if meta.get(key)]
+    detail[:0] = held
     if "pending" in ran:
-        res["status"], res["detail"] = ("flag" if meta.get("known_error") else "pending"), "; ".join(detail)
+        res["status"], res["detail"] = ("flag" if held else "pending"), "; ".join(detail)
         return res
     res["status"] = "pass" if ran and all(c.startswith("pass") for c in ran) else ("flag" if ran else "unchecked")
     # A person found a wrong cell that every automatic check passed: the table stays flagged until re-transcribed.
-    if meta.get("known_error"):
+    if held:
         res["status"] = "flag"
     res["detail"] = "; ".join(detail)
     return res

@@ -74,6 +74,12 @@ Decisions for foicommons, newest first. Queue: `docs/NEXT-STEPS.md`.
   tables, 129,342 facts) and a table that does not keeps the label it had. "Leave the check alone" and
   "demote tables that fail" (then 218 tables, 12,390 facts, mostly correct) were the other options. The
   by-eye look and the 218 used a looser first version of the rule; two code reviews tightened it the same day. Measured by `scripts/ocr_position_report.py`.
+- **A correct table whose rows cannot be told apart stays unpublished** (Pete, 12 December 2026). A fresh
+  run of the checks passed two tables the stored report had flagged; both match their pages by eye. One (a
+  police count of incidents by type, 30 facts, table `1b9b1ba3f0ed`) is published in `verified_facts.parquet`;
+  the header gate still keeps it off the dataset list because its columns are named `col_2024` and `col_2025`. The other has every row label redacted on
+  the page, so its meta file carries `withheld` and `check_table` keeps it flagged. "Publish both" and
+  "publish neither" were the other options.
 - **A table with a cell known to be wrong is withheld until re-transcribed** (Pete, 12 December 2026). The
   by-eye look found one: table `66a09bbc26b0` publishes a ranking as 11 where the scanned page shows one
   digit. Its meta file carries `known_error`, which makes `check_table` flag it whatever the other checks

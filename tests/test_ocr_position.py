@@ -116,3 +116,10 @@ def test_one_printed_line_cannot_confirm_two_rows(tmp_path):
     page = [_box(10, 100, "10"), _box(200, 103, "20"), _box(400, 106, "30")]
     rows = [{"a": "10", "b": "20"}, {"a": "20", "b": "30"}]
     assert vt.ocr_position(_page(tmp_path, page), rows) == "not confirmed (1/2 rows)"
+
+
+def test_withheld_flags_a_correct_table(tmp_path, monkeypatch):
+    monkeypatch.setattr(vt, "_CONFIRMED", {})
+    base, meta = _table(tmp_path, ROWS, withheld="every row label is redacted")
+    res = vt.check_table(base, meta)
+    assert res["status"] == "flag" and res["detail"].startswith("withheld: every row label is redacted")
