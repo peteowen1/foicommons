@@ -109,3 +109,10 @@ def test_known_error_flags_a_table_whose_ocr_has_not_run(tmp_path, monkeypatch):
     base, meta = _table(tmp_path, ROWS, known_error="one cell read wrong")
     meta["ocr"] = [str(tmp_path / "missing.json")]
     assert vt.check_table(base, meta)["status"] == "flag"
+
+
+def test_one_printed_line_cannot_confirm_two_rows(tmp_path):
+    # a slightly skewed scan: one line of three numbers, each box a few pixels lower than the last
+    page = [_box(10, 100, "10"), _box(200, 103, "20"), _box(400, 106, "30")]
+    rows = [{"a": "10", "b": "20"}, {"a": "20", "b": "30"}]
+    assert vt.ocr_position(_page(tmp_path, page), rows) == "not confirmed (1/2 rows)"

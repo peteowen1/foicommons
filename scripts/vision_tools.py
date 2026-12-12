@@ -350,8 +350,8 @@ def ocr_missing(meta, rows):
 
 # ---- where on the page a number sits (the OCR check above only asks whether it is on the page at all) ----
 # Measured 12 December 2026 (scripts/ocr_position_report.py): a one-digit change to a published cell still
-# passed the OCR check 15.0% of the time (12,389 of 82,612) and a swap of two cells always did. Under the rule
-# below 0.9% of the digit changes passed (712). The rule also fails about 10% of tables the sums check confirms
+# passed the OCR check 15.0% of the time (12,373 of 82,521) and a swap of two cells always did. Under the rule
+# below 0.8% of the digit changes passed (701). The rule also fails about 10% of tables the sums check confirms
 # (stacked cells, wrapped rows, merged OCR boxes), so it only ever ADDS a check name to a table. It never fails one.
 
 def _box_tokens(s):
@@ -413,7 +413,8 @@ def seen_in(boxes, v):
 
 
 def row_line(vals, boxes, min_y):
-    """The highest printed line at or below min_y holding every value of the row, left to right. None if none."""
+    """Finds the highest printed line at or below min_y holding every value of the row, left to right.
+    Returns the height the NEXT row must start at or below (just past this whole line), or None if no line fits."""
     cands = [seen_in(boxes, v) for v in vals]
     if not all(cands):
         return None
@@ -431,7 +432,7 @@ def row_line(vals, boxes, min_y):
                 break
             right_edge = min(b[1] for b in on)      # the box ending furthest left leaves most room for the rest
         if ok:
-            return y0
+            return y0 + tol + 0.01      # past every box this line could have used, so no later row reuses one
     return None
 
 
@@ -445,7 +446,7 @@ def score_rows(rows_vals, boxes):
         res.append(y is not None)
         floors.append(min_y)
         if y is not None:
-            min_y = y + 1.0     # the next row must sit lower on the page
+            min_y = y           # the next row must sit on a lower printed line
     return res, floors
 
 

@@ -135,7 +135,7 @@ def main() -> int:
                     up[j], lo[j] = lo[j], up[j]
                     y_up = row_line(up, boxes, floors[i - 1])
                     s["swap above: tried"] += 1          # today's check passes all of these by construction
-                    s["swap above: passes position rule"] += (y_up is not None and row_line(lo, boxes, y_up + 1.0) is not None)
+                    s["swap above: passes position rule"] += (y_up is not None and row_line(lo, boxes, y_up) is not None)
                 # swap with the next column in the same row
                 if j + 1 < len(vals) and vals[j + 1] != v:
                     trial = list(vals)
