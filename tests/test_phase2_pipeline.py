@@ -260,3 +260,18 @@ def test_old_and_new_refused_rows_are_both_recognised():
     assert tv.is_refused({"page_status": "redacted_or_unreadable", "skip_reason": "gemini_recitation_block"})
     assert not tv.is_refused({"page_status": "redacted_or_unreadable", "skip_reason": "almost entirely redacted"})
     assert not tv.is_refused({"page_status": "tables"})
+
+
+def test_the_repair_read_is_not_told_what_failed():
+    src = Path(tv.__file__).read_text(encoding="utf-8")
+    assert "hint = REPAIR_HINT" in src and src.count("extra_hint=hint") == 1
+    assert "for x in issues" not in src          # the failing cells and sums are never joined into a prompt
+    assert not any(ch.isdigit() for ch in tv.REPAIR_HINT) and "{" not in tv.REPAIR_HINT
+    assert '"first_read_issues": first_read_issues' in src   # kept in the checkpoint instead
+
+
+def test_the_repair_prompt_reaches_the_model_unchanged(tmp_path, monkeypatch):
+    monkeypatch.setattr(tv, "_get_client", lambda api_key=None: _FakeClient(['{"page_status": "no_tables"}']))
+    tv.call_gemini_extract(b"jpeg", _ITEM, "m", "high", extra_hint=tv.REPAIR_HINT, raw_path=tmp_path / "p_repair")
+    (rec,) = _raw_files(tmp_path)
+    assert rec["request"]["is_repair"] is True and rec["request"]["prompt"].endswith(tv.REPAIR_HINT)

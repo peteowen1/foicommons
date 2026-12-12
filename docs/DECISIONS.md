@@ -64,6 +64,10 @@ Decisions for foicommons, newest first. Queue: `docs/NEXT-STEPS.md`.
   `data/public/.export_unfinished` until every check has passed and the publisher refuses to upload while
   it exists. Found by the second code review: a mistyped suppression id used to fail the export only after
   the unscreened files were written.
+- **The repair read is blind** (Pete, 12 December 2026). When a table's first transcription fails a check,
+  the second read is told only that a check flagged the page: no cell, no value, no sum. It used to get the
+  failing cells and sums. "Say where, not what" and "leave as is" were the other options. The first read's
+  check messages now go in the checkpoint row (`first_read_issues`) and its raw reply is saved.
 - **Facts from columns with no real name stay published, flagged** (Pete, 11 December 2026). 6,674 of
   221,314 facts in 86 tables come from a column the extraction could not name (`col_2`, `column_5`, `c3`).
   They keep their place in `verified_facts.parquet` with `unnamed_column` true, and the totals gained

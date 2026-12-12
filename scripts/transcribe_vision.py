@@ -392,6 +392,17 @@ def refused_page(reason: str = "gemini_recitation_block") -> PageExtraction:
     return PageExtraction.model_construct(page_status=MODEL_REFUSED, skip_reason=reason, tables=[])
 
 
+# The second read of a page whose first read failed a check. It is told only that a check flagged the page:
+# no cell, no value, no sum. Until 12 December 2026 it was given the failing cells and sums, which lets a
+# model change a digit until the sum works (640 published tables passed only after such a repair).
+REPAIR_HINT = (
+    "An automatic check flagged the first transcription of this page. It may be wrong anywhere on the page. "
+    "Transcribe the page again from the image alone, reading every digit carefully (watch for dropped "
+    "digits, misaligned columns and subtotal columns). Copy what is printed even where the printed figures "
+    "do not add up: never change a number to make a total work."
+)
+
+
 def is_refused(ckpt_row: dict[str, Any]) -> bool:
     """A checkpoint row for a page the API refused, under the current status or the pre-11-December label."""
     return (ckpt_row.get("page_status") == MODEL_REFUSED
@@ -745,15 +756,12 @@ def main(argv: list[str] | None = None) -> int:
         pairs = _emit(parsed, args.model)
         repaired = False
         used_model = args.model
+        first_read_issues: list[str] = []
         if pairs and not args.no_repair:
             issues = _check_written(pairs)
             if issues:
-                hint = (
-                    "The initial pass had OCR or arithmetic check discrepancies:\n"
-                    + "\n".join(f"- {x}" for x in issues[:5])
-                    + "\nCarefully re-read every digit in the high-resolution image (watch for dropped digits, "
-                    "misaligned columns, or subtotal columns). Never fabricate numbers to force sums."
-                )
+                first_read_issues = issues[:20]
+                hint = REPAIR_HINT
                 parsed2, in2, out2 = call_gemini_extract(
                     jpeg_bytes=jpeg_bytes,
                     item=item,
@@ -792,6 +800,8 @@ def main(argv: list[str] | None = None) -> int:
             "service_tier": args.service_tier,
             "rotated": rotated,
             "repaired": repaired,
+            # what the checks said about the first read; never shown to the repair model
+            "first_read_issues": first_read_issues,
             "page_status": parsed.page_status,
             "skip_reason": parsed.skip_reason,
             "n_tables": len(written),
