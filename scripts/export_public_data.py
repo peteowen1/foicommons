@@ -115,7 +115,9 @@ def checks_for(vrow: dict[str, str], rows: list[list[str]]) -> list[str]:
 
 YEAR_HDR_RE = re.compile(r"^(?:fy\s*)?(?:19\d{2}|20\d{2})(?:[-/–]\d{2,4})?$", re.I)
 NUM_HDR_RE = re.compile(r"^-?\d[\d,\.%]*$")
-SYNTH_HDR_RE = re.compile(r"^(?:col_\d+|column_\d+|unnamed.*|)$", re.I)
+# col_2024 is a year the transcriber prefixed, a real name; col_1, col_17 are placeholders. Under the old
+# rule two correct tables with only year columns were set aside (12 December 2026).
+SYNTH_HDR_RE = re.compile(r"^(?:col(?:umn)?_(?!(?:19|20)\d{2}$)\d+|unnamed.*|)$", re.I)
 EXCEL_LETTERS = [chr(c) for c in range(ord("A"), ord("Z") + 1)]
 
 GENERIC_TITLE_RE = re.compile(

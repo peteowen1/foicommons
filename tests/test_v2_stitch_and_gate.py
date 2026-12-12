@@ -54,3 +54,12 @@ def test_stitcher_merges_contiguous_continuations_and_preserves_distinct_subtabl
     assert sal["pages"] == "1–2"
     assert sal["rows"] == 4  # repeated header row on page 2 stripped!
     assert sal["pdf_page_url"] == "https://www.apsc.gov.au/test.pdf#page=1"
+
+
+def test_year_columns_are_real_names_and_numbered_ones_are_not():
+    rows = [["x", "1", "2"], ["y", "3", "4"]]
+    assert mod.quality_check_table("Incidents", ["type", "col_2024", "col_2025"], rows) == []
+    assert mod.quality_check_table("Incidents", ["type", "column_1999", "col_2021"], rows) == []
+    for cols in (["type", "col_1", "col_2"], ["type", "col_20245", "col_202"], ["type", "col_2100", "col_1899"],
+                 ["type", "", "unnamed_3"]):
+        assert any("blank_or_synthetic" in x for x in mod.quality_check_table("Incidents", cols, rows)), cols

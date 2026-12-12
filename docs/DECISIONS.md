@@ -64,6 +64,13 @@ Decisions for foicommons, newest first. Queue: `docs/NEXT-STEPS.md`.
   `data/public/.export_unfinished` until every check has passed and the publisher refuses to upload while
   it exists. Found by the second code review: a mistyped suppression id used to fail the export only after
   the unscreened files were written.
+- **A year column is a real column name** (Pete, 12 December 2026). The export set a table aside when 40% or
+  more of its columns looked like placeholders, and counted `col_2024` as one. Of the 76 tables set aside, 2
+  were there only for year names (44 facts); 61 have numbered names like `col_1` (5,659 facts) and stay set
+  aside. `col_` or `column_` plus a year from 1900 to 2099 now counts as a name. One of the 2 (`a8200de70399`,
+  14 facts) is a company's results slide inside a foreign affairs release; Pete chose to publish it as a
+  dataset, against the "leave out third-party tables" line in `docs/rights.md`, so that line is not absolute.
+
 - **Where a number sits on the page is an extra check, never a gate** (Pete, 12 December 2026). The OCR
   check passes a number found anywhere on the page: a one-digit change to a published cell still passed
   15.0% of the time (12,373 of 82,521) and two swapped cells always did. A rule that wants each row's
