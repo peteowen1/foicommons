@@ -1,6 +1,6 @@
 # NEXT-STEPS
 
-Living queue for foicommons. Read this first. Last updated 11 December 2026. History: `docs/backlog/journal-2026-10.md`
+Living queue for foicommons. Read this first. Last updated 12 December 2026. History: `docs/backlog/journal-2026-10.md`
 (7-9 October sessions), `docs/backlog/journal-2026-11.md` (check-squad and naming detail). Decisions and things deliberately not done: `docs/DECISIONS.md`.
 
 ## Where it stands
@@ -19,8 +19,8 @@ Living queue for foicommons. Read this first. Last updated 11 December 2026. His
   went public, so they were deleted on 10 December (Pete) and saved to `data/backup/`. Do not upload an
   archive to a release on this repo (`docs/rights.md`).
 - **Analysis**: `analyses/jobseeker-deaths/` (`rebuild.py`, 20 asserted figures).
-- **Tests**: `.github/workflows/tests.yml` runs `pytest tests` on every push and pull request (124 pass,
-  11 December).
+- **Tests**: `.github/workflows/tests.yml` runs `pytest tests` on every push and pull request (173 pass,
+  12 December).
 - **Checks**: Haiku check squad after each chunk of work (see `CLAUDE.md`). Last run: seed 19, 10 December,
   on the 8-10 December extraction.
 
@@ -56,7 +56,7 @@ Living queue for foicommons. Read this first. Last updated 11 December 2026. His
    Reviewed and check squad seed 19 run; fixed that day: `checks_run` on every public table, honest notice,
    row-counter columns, publisher. Open, in order: (a) the web page still says "100% OCR + arithmetic checked" and badges every row Verified:
    DONE 11 December: live page reworded (inthegame-blog PR 1558);
-   (b) DONE 12 December: OCR check measured (a one-digit change passes 15.0%, 12,373 of 82,521; swaps always) and an `OCR position` check added to `checks_run` for the 3,254 tables that pass it, never failing a table (`docs/DECISIONS.md`); one wrong table found by eye and withheld (`known_error`, 8 facts); left: lone-digit cells are untested, and a fresh `vision_tools.py verify` differs from the stored report on 51 tables' text-layer result (copy at `data/extract/vision/verify_report.fresh_rerun_2026-12-12.csv`): the 2 that turn from flag to pass were checked by eye, one published (facts only: the header gate quarantines it for `col_2024`-style column names, worth a look across the 76 quarantined tables) and one held with `withheld` in its meta (`docs/DECISIONS.md`); the other 49 keep their status and only the stored wording differs, so the next full `verify` will rewrite them; (c) DONE 12 December for new runs: the repair read is told only that a check flagged the page (640 published tables, 20,166 facts, passed after the old kind of repair; 623 of them also passed a digit check against OCR or the text layer, 17 tables with 290 facts did not, and those 17 were checked by eye against their pages on 12 December: no wrong digit); (d) DONE 11 December for new runs: every model reply and API error is saved gzipped under `data/extract/vision/raw_responses/` before parsing (tested with a fake client, not a paid call; past replies cannot be recovered). The 258 pages the API refused now carry `model_refused`, not redacted (208 of them sit in 68 documents that have transcribed tables; `--retry-refused` sends them again, which costs money and is Pete's call); (e) DONE 11 December: no ID columns found among unnamed columns; their 6,674 facts are flagged `unnamed_column`; (f) DONE 10 December: harvester floors and cross-checks (ANAO, OAIC);
+   (b) DONE 12 December: OCR check measured (a one-digit change passes 15.0%, 12,373 of 82,521; swaps always) and an `OCR position` check added to `checks_run` for the 3,254 tables that pass it, never failing a table (`docs/DECISIONS.md`); one wrong table found by eye and withheld (`known_error`, 8 facts); left: lone-digit cells are untested, and a fresh `vision_tools.py verify` differs from the stored report on 51 tables' text-layer result (copy at `data/extract/vision/verify_report.fresh_rerun_2026-12-12.csv`): the 2 that turn from flag to pass were checked by eye, one published (the header gate held it for `col_2024`-style column names; fixed 12 December, 2 of the 76 set-aside tables released, `docs/DECISIONS.md`) and one held with `withheld` in its meta (`docs/DECISIONS.md`); the other 49 keep their status and only the stored wording differs, so the next full `verify` will rewrite them; (c) DONE 12 December for new runs: the repair read is told only that a check flagged the page (640 published tables, 20,166 facts, passed after the old kind of repair; 623 of them also passed a digit check against OCR or the text layer, 17 tables with 290 facts did not, and those 17 were checked by eye against their pages on 12 December: no wrong digit); (d) DONE 11 December for new runs: every model reply and API error is saved gzipped under `data/extract/vision/raw_responses/` before parsing (tested with a fake client, not a paid call; past replies cannot be recovered). The 258 pages the API refused now carry `model_refused`, not redacted (208 of them sit in 68 documents that have transcribed tables; `--retry-refused` sends them again, which costs money and is Pete's call); (e) DONE 11 December: no ID columns found among unnamed columns; their 6,674 facts are flagged `unnamed_column`; (f) DONE 10 December: harvester floors and cross-checks (ANAO, OAIC);
    (g) DONE 11 December: the export checks all 11 typed featured numbers against their rows and fails if one is wrong. Done when: each is fixed or dropped with a reason in `docs/DECISIONS.md`.
 4. OPEN **Small data fixes**:
    WGEA registry URL points at its IPS page
@@ -92,5 +92,6 @@ Living queue for foicommons. Read this first. Last updated 11 December 2026. His
     uploaded; record in `data/pii/REMOVED-2026-12-11.md`, decision in `docs/DECISIONS.md`). Still unseen:
     one-word names, a first name and surname in separate columns, SURNAME/GIVEN ticket strings, names made
     only of ordinary words. Both classing passes were single Sonnet passes, not re-checked. Rerun the scan
-    after any export that adds tables. Done when: a different method (a tagger over the source page text,
+    after any export that adds tables: not yet rerun after the 12 December exports (2 tables added to the
+    dataset list, 30 facts added; both tables read by eye, no names seen). Done when: a different method (a tagger over the source page text,
     or a hand sample of 200 published titles) has been run once and its misses counted.
