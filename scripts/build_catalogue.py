@@ -82,9 +82,15 @@ def clean_title(t):
 FIELD_RULES = [   # (what, field-name pattern); first matching field wins. Names seen across 9,231 parsed rows.
     ("reference", re.compile(r"^disclosure log (number|no\.?)$|^(foi\s*)?(reference|ref)(\s*(no\.?|number))?$|^foi(\s*(request|no\.?|number|ref\.?))?$|^(foi\s*)?reference number$|^request (id|number)$", re.I)),
     ("title", re.compile(r"description|scope|summary|^details?$|subject|^request$|title|documents? (released|provided|published)$", re.I)),
-    ("date", re.compile(r"release date|disclosure date|publication date|date of (access|publication|release|disclosure)|^date|date (published|released)", re.I)),
+    # a field that names the release wins wherever it sits in the row; a bare "Date ..." field is the fallback
+    ("date", re.compile(r"^(?=.*date)(?=.*(releas|disclos|publicat|published|access))", re.I)),   # "Date of decision and release"
+    ("date_fallback", re.compile(r"^date", re.I)),
     ("decision", re.compile(r"^access$|decision|outcome", re.I)),
 ]
+# Never a release date, when the field does not also name the release: when the request came in or was decided. "Date of application" sat before "Date of
+# release" in one log and won; "Date received" and "Date of FOI decision" were the only dates in two others
+# (94 rows in 3 logs; review, 13 December 2026). A "Decision date" field is a date, not a decision.
+NOT_RELEASE_RX = re.compile(r"receiv|request|lodg|appli|decision|decided", re.I)
 
 
 HEADING_RX = re.compile(r"^\s*(foi |freedom of information )?disclosure log( \d{4})?( \(?(january|july) to (june|december)\)?)?\s*$|"
@@ -117,7 +123,13 @@ def pick_fields(fields_json):
         return "", "", "", ""
     got = {}
     for what, rx in FIELD_RULES:
+        fallback = what == "date_fallback"
+        what = "date" if fallback else what
+        if what in got:
+            continue
         for k, v in f.items():
+            if (fallback and NOT_RELEASE_RX.search(k)) or (what == "decision" and re.search(r"\bdate\b", k, re.I)):
+                continue
             k2 = re.sub(r"\s+sort (ascending|descending)$", "", k.strip(), flags=re.I)
             if isinstance(v, str) and v.strip() and rx.search(k2) and not re.match(r"^col\d+$", k2) \
                     and not (what == "decision" and re.match(r"\W*download as", v.strip(), re.I)):   # DVA: "Access" is the link

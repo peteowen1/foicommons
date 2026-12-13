@@ -64,6 +64,15 @@ Decisions for foicommons, newest first. Queue: `docs/NEXT-STEPS.md`.
   `data/public/.export_unfinished` until every check has passed and the publisher refuses to upload while
   it exists. Found by the second code review: a mistyped suppression id used to fail the export only after
   the unscreened files were written.
+- **A refused document stops a site after 3 in a row, not 1** (Pete, 14 December 2026). The review before the
+  first PR to `main` found the harvester (`R/harvest_helpers.R`) at odds with the hard rule "on 403, record it
+  and stop that source". Pete kept the code and changed the rule in `CLAUDE.md`: one dead or restricted file
+  link is common. A 403 on a page or on robots.txt, any 429, or a challenge page still stops the site at once.
+- **The other findings of that review were fixed** (14 December 2026; `docs/reviews/2026-12-13-pre-main-review.md`):
+  robots.txt refusals now stop a host, every retry and redirect hop waits and is robots-checked, a short ANAO
+  run writes nothing, a span or quarter in a column name gives no period, a received or decision date is never
+  a release date, and commas and spaces in a number count only as thousands separators.
+
 - **A year column is a real column name** (Pete, 12 December 2026). The export set a table aside when 40% or
   more of its columns looked like placeholders, and counted `col_2024` as one. Of the 76 tables set aside, 2
   were there only for year names (44 facts); 61 have numbered names like `col_1` (5,659 facts) and stay set

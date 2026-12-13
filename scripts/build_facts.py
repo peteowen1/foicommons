@@ -89,11 +89,20 @@ def fy(s):
     return ""
 
 
+# beside the one financial year in a row label, these words or another year make it a span or a part-year
+NOT_ONE_FY = re.compile(r"\b(?:to|ytd|year to date|until|since|q[1-4]|qtr|quarter|half|h[12])\b|(?:19|20)\d\d", re.I)
+
+
 def row_period_value(v, dim):
     """A row label's period in standard form, or "" for anything that is not one ("Last updated", "Source")."""
     v = v.strip()
     if dim == "financial_year":
-        return fy(v)
+        # the whole label must be one year: "2019-20 to 2021-22" and "2019-20 (YTD)" were read as 2019-20
+        # (review, 13 December 2026)
+        years = {fy(x) for x in re.findall(FY, v)} - {""}
+        if len(years) != 1 or NOT_ONE_FY.search(re.sub(FY, " ", v)):
+            return ""
+        return years.pop()
     if dim == "year":
         return v if re.fullmatch(r"(19|20)\d\d", v) else ""
     m = re.fullmatch(rf"(?:\d{{1,2}}[\s/-]+)?({MONTHS})[a-z]*\.?[\s,/-]*((?:19|20)?\d\d)", v, re.I)
@@ -116,6 +125,26 @@ def real_date(y, m, d):
 def period_in_name(name):
     """(period, period_type, name with the period removed) for a value column like lodged_2019_20 or sept09_1st."""
     n = name.lower()
+    p, t, rest = _period_in_name(n)
+    # A span, a running total or a quarter is not one period: q2_2022 was read as the year 2022,
+    # jan_2019_to_dec_2019 as January 2019 (1,388 published facts; review, 13 December 2026). Leave it blank.
+    if p and (SPAN_IN_NAME.search(n) or re.search(r"(?<![a-z0-9])(?:19|20)\d\d(?!\d)", rest)):
+        return "", "", n
+    return p, t, rest
+
+
+# "to" joins two periods only beside a number, a month or "date": return_to_work_2019 is one year
+SPAN_IN_NAME = re.compile(rf"(?:\d|(?:^|_)(?:{MONTHS})[a-z]*)_to_|_to_(?:\d|(?:{MONTHS})|date|present)|^to_|(?:^|_)up_to(?:_|$)|"
+                          r"(?:^|_)(?:ytd|until|since|between|q[1-4]|qtr|quarter)(?:_|$)")
+
+
+def _period_in_name(n):
+    m = re.search(r"(?<!\d)((?:19|20)\d\d)_((?:19|20)\d\d)(?!\d)", n)   # fy_2016_2017: two years side by side
+    if m:
+        # two years in a row are a financial year, unless a month is named too (jan_2019_2020: unclear)
+        if int(m.group(2)) == int(m.group(1)) + 1 and not re.search(rf"(?:^|_)(?:{MONTHS})[a-z]*(?:_|$)", n):
+            return f"{m.group(1)}-{m.group(2)[2:]}", "financial_year", n.replace(m.group(0), " ")
+        return "", "", n   # growth_2021_2030: a span
     m = re.search(rf"(?<!\d)(\d{{1,2}})_({MONTHS})[a-z]*_((?:19|20)\d\d)(?!\d)", n)   # s03_24_jul_2024_13_02: 24 July 2024 (13:02 is a time)
     if m and real_date(int(m.group(3)), MONTH_NUM[m.group(2)[:3]], int(m.group(1))):
         return f"{m.group(3)}-{MONTH_NUM[m.group(2)[:3]]:02d}-{int(m.group(1)):02d}", "date", n.replace(m.group(0), " ")
@@ -199,11 +228,16 @@ def parse_value(raw):
         return "", "below threshold" if r[0] in "<≤" else "above threshold"
     # a leading "+" (a printed change, "+1", "+12.5%") and a trailing "^" footnote mark are not part of the number
     # (Haiku catalogue scan, seed 17: 299 and 1,136 facts were flagged "text")
-    v = r.replace(",", "").replace("$", "").replace("%", "").replace(" ", "").rstrip("^")
+    v = r.replace("$", "").replace("%", "").rstrip("^ ,")
+    v = re.sub(r"(?<!\d) | (?!\d)", "", v)   # spaces beside a sign, bracket or symbol; one between digits stays
     v = re.sub(r"^\+(?=[\d.])", "", v)
     neg = v.startswith("(") and v.endswith(")")
     if neg:
         v = v[1:-1]
+    # commas and spaces count only as thousands separators: "1,2" and "12 34" are two numbers, not 12 and 1234
+    # (review, 13 December 2026; no published fact had this shape)
+    if re.fullmatch(r"-?\d{1,3}(?:,\d{3})+(?:\.\d+)?|-?\d{1,3}(?: \d{3})+(?:\.\d+)?", v):
+        v = v.replace(",", "").replace(" ", "")
     if re.fullmatch(r"-?(?:\d+(?:\.\d+)?|\.\d+)", v):
         if v.startswith("."):
             v = "0" + v

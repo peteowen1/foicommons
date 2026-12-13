@@ -15,6 +15,9 @@ Archive, then build a searchable database of, statistics released under the Comm
 - At most one request per 3 seconds per host (more if robots.txt sets a Crawl-delay; Services Australia = 10s).
 - User-Agent `foicommons-archiver/0.1 (personal research archive)`. No email address in requests.
 - Never bypass a block, login, CAPTCHA or paywall. On 403/429, record it and stop that source.
+  One exception (Pete, 14 December 2026): a 403 on a single document download stops the site only after 3 in a
+  row, because one dead or restricted file link is common. A 403 on a page or on robots.txt, any 429, or a
+  challenge page stops it at once.
 - Site house rules/terms that ban automation override robots.txt. Right to Know is paused for this reason.
 
 ## Data out of git

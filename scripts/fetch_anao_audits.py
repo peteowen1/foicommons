@@ -138,6 +138,11 @@ def main(argv: list[str] | None = None) -> int:
         if not rows:
             if p == 0:
                 raise RuntimeError("ANAO listing page 0 parsed to no audits: the page layout has probably changed")
+            if not args.allow_shrink:
+                # GitHub's runner has no earlier file to compare with, so the shrink check below cannot catch a
+                # run cut short by a block page or a layout change (review, 13 December 2026)
+                raise RuntimeError(f"ANAO listing page {p} of {args.pages} parsed to no audits: not written "
+                                   f"(use --allow-shrink if the listing really ends there)")
             break
         for r in rows:
             if r["url"] not in seen:

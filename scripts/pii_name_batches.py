@@ -125,7 +125,8 @@ def cmd_apply(a: argparse.Namespace) -> int:
     cells = {k: set(v) for k, v in sup["cells"].items()}
     add = collections.Counter()
     derived = collections.Counter()
-    cellfiles: dict[str, set[tuple[str, str]]] = collections.defaultdict(set)
+    cellfiles: dict[str, set[tuple[str, str, str]]] = collections.defaultdict(set)
+    missed = 0
     for r in recs:
         if r["group"] == "parquet" and r["file"] == "requests.parquet":
             rid = r["loc"].split("id=")[1]
@@ -135,7 +136,7 @@ def cmd_apply(a: argparse.Namespace) -> int:
             add["table_titles"] += r["table_id"] not in tt
             tt.add(r["table_id"])
         elif r["group"] == "csv":
-            cellfiles[r["file"]].add((r["loc"], r["col"]))
+            cellfiles[r["file"]].add((r["loc"], r["col"], r["val"]))
         else:
             derived[f"{r['group']}:{r['file'] if r['group'] == 'parquet' else ''}:{r['col'] if r['group'] == 'parquet' else ''}"] += 1
     for f, locs in cellfiles.items():
@@ -143,15 +144,25 @@ def cmd_apply(a: argparse.Namespace) -> int:
         with open(f"{PUB}/{f}", encoding="utf-8", newline="") as fh:
             rows = list(csv.reader(fh))
         hdr = rows[0]
-        for loc, col in locs:
-            val = col if loc == "header" else rows[int(loc.split()[1]) - 1][hdr.index(col)]
+        for loc, col, name in locs:
+            # every cell that holds this value: each header cell (two names in one header row used to give one
+            # key), or, in a body row, each column with that header name (a repeated header used to pick the first)
             if loc == "header":
-                # the matched text is the header cell itself
-                val = next((h for h in hdr if h and any(r["file"] == f and r["loc"] == "header" and r["val"] in h for r in recs)), None)
-            if val:
+                found = [h for h in hdr if name in h]
+            else:
+                i = int(loc.split()[1]) - 1
+                row = rows[i] if i < len(rows) else []   # a file shorter than its scan counts as missed
+                found = [c for j, c in enumerate(row) if (hdr[j] if j < len(hdr) else f"col{j}") == col and name in c]
+            missed += not found
+            for val in found:
                 k = ps.cell_key(val)
                 add["cells"] += k not in cells.setdefault(stem, set())
                 cells[stem].add(k)
+    if missed:
+        # nothing is written: a value that is in the scan but not in the file means the two are out of step
+        print(f"STOPPED: {missed} occurrence(s) could not be found in the CSV they were scanned from. "
+              f"Rerun pii_name_scan.py on the current export, then apply again. Nothing was changed.")
+        return 1
     sup["request_titles"] = sorted(rt)
     sup["table_titles"] = sorted(tt)
     sup["cells"] = {k: sorted(v) for k, v in sorted(cells.items())}

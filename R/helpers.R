@@ -25,14 +25,27 @@ rule_to_regex <- function(rule) {
   rx <- gsub("\\*", ".*", rx)
   paste0("^", rx, if (anchored) "$" else "")
 }
+# What a robots.txt answer means (RFC 9309): 200 = its rules; 403 or 429 = the host is refusing us, so
+# record the block and stop the host; another 4xx (no such file) = no rules; a 5xx or no answer = unknown,
+# so fetch nothing from the host in this run. Before 13 December 2026 every answer but 200 meant "no rules".
+ROBOTS_DENY_ALL <- "User-agent: *\nDisallow: /"
+robots_txt_for <- function(host, status, body = "") {
+  if (is.na(status) || status >= 500) { log_msg("robots.txt for %s unreadable (%s): nothing fetched from it this run", host, status); return(ROBOTS_DENY_ALL) }
+  if (status %in% c(403, 429)) {
+    fc_record_block(host, status, paste0("https://", host, "/robots.txt"), "robots.txt refused")
+    log_msg("BLOCKED %s on robots.txt of %s - stopping this host", status, host)
+    return(ROBOTS_DENY_ALL)
+  }
+  if (status == 200) body else ""
+}
 load_robots <- function(host) {
   if (!is.null(.fc$robots[[host]])) return(.fc$robots[[host]])
   txt <- tryCatch({
     throttle(host, 3)
     resp <- request(paste0("https://", host, "/robots.txt")) |> req_user_agent(FC_UA) |>
       req_error(is_error = \(r) FALSE) |> req_timeout(30) |> req_perform()
-    if (resp_status(resp) == 200) resp_body_string(resp) else ""
-  }, error = function(e) "")
+    robots_txt_for(host, resp_status(resp), if (resp_status(resp) == 200) resp_body_string(resp) else "")
+  }, error = function(e) robots_txt_for(host, NA))
   lines <- trimws(sub("#.*$", "", strsplit(txt, "\r?\n")[[1]]))
   ua_star <- FALSE; rules <- list(); delay <- NA_real_
   for (l in lines) {
@@ -86,22 +99,34 @@ fc_record_block <- function(host, status, url, why = "fc_get") {
 
 # Returns list(status, body, path, type, note). Never bypasses blocks: a 403/429 marks the
 # host blocked (in memory and in blocked_hosts.csv) and later calls to it return status 0.
-fc_get <- function(url, dest = NULL, delay = NULL) {
+# Every request, a redirect hop and the one retry of a 5xx included, goes through the same four steps:
+# blocked-host check, robots check, per-host wait, send. Before 13 December 2026 the retry was httr2's own
+# (no per-host wait) and redirects were followed inside one request (no robots check or wait on the new host).
+fc_get <- function(url, dest = NULL, delay = NULL, max_hops = 6) {
   fc_load_blocked()
-  host <- host_of(url)
-  if (host %in% .fc$blocked) return(list(status = 0L, note = "host blocked earlier (this run or recorded in blocked_hosts.csv)"))
-  if (!robots_ok(url)) return(list(status = 0L, note = "disallowed by robots.txt"))
-  if (is.null(delay)) delay <- host_delay(host)
-  throttle(host, delay)
-  req <- request(url) |> req_user_agent(FC_UA) |> req_error(is_error = \(r) FALSE) |>
-    req_timeout(900) |> req_retry(max_tries = 2, is_transient = \(r) resp_status(r) >= 500)
-  resp <- tryCatch(if (is.null(dest)) req_perform(req) else req_perform(req, path = dest), error = function(e) e)
-  .fc$last[[host]] <- Sys.time()   # count from the END of the request (big downloads)
-  if (inherits(resp, "error")) return(list(status = -1L, note = conditionMessage(resp)))
-  st <- resp_status(resp)
-  if (st %in% c(403, 429)) { fc_record_block(host, st, url); log_msg("BLOCKED %s on %s - stopping this host", st, host) }
-  list(status = st, body = if (is.null(dest) && st < 400) resp_body_raw(resp) else NULL, path = dest,
-       type = resp_header(resp, "content-type") %||% "", note = "")
+  cur <- url; retried <- FALSE; hops <- 0
+  repeat {
+    host <- host_of(cur)
+    if (host %in% .fc$blocked) return(list(status = 0L, note = "host blocked earlier (this run or recorded in blocked_hosts.csv)"))
+    if (!robots_ok(cur)) return(list(status = 0L, note = "disallowed by robots.txt"))
+    if (host %in% .fc$blocked) return(list(status = 0L, note = "host blocked: robots.txt refused"))
+    throttle(host, max(delay %||% 0, host_delay(host)))
+    req <- request(cur) |> req_user_agent(FC_UA) |> req_options(followlocation = FALSE) |>
+      req_error(is_error = \(r) FALSE) |> req_timeout(900)
+    resp <- tryCatch(if (is.null(dest)) req_perform(req) else req_perform(req, path = dest), error = function(e) e)
+    .fc$last[[host]] <- Sys.time()   # count from the END of the request (big downloads)
+    if (inherits(resp, "error")) return(list(status = -1L, note = conditionMessage(resp)))
+    st <- resp_status(resp)
+    if (st %in% c(403, 429)) { fc_record_block(host, st, cur); log_msg("BLOCKED %s on %s - stopping this host", st, host) }
+    if (st %in% c(301, 302, 303, 307, 308)) {
+      loc <- resp_header(resp, "location"); hops <- hops + 1
+      if (is.null(loc) || hops > max_hops) return(list(status = st, body = NULL, path = dest, type = "", note = "redirect without target/too many"))
+      cur <- xml2::url_absolute(loc, cur); next
+    }
+    if (st >= 500 && !retried) { retried <- TRUE; Sys.sleep(10); next }
+    return(list(status = st, body = if (is.null(dest) && st < 400) resp_body_raw(resp) else NULL, path = dest,
+                type = resp_header(resp, "content-type") %||% "", note = ""))
+  }
 }
 fc_html <- function(url) { r <- fc_get(url); if (r$status == 200) r$html <- read_html(r$body); r }
 

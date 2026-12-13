@@ -144,3 +144,38 @@ def test_first_column_counter_with_no_label_still_names_the_rows():
     facts = bf.emit("t2", meta, cols, rows)
     assert [f["column"] for f in facts] == ["amount"] * 5
     assert [f["value"] for f in facts] == ["10", "20", "30", "40", "50"]
+
+
+def test_a_span_or_quarter_in_a_column_name_is_not_one_period():
+    for name in ("q2_2022", "jan_2019_to_dec_2019", "sep_2019_to_jun_2020", "2019_20_to_2021_22",
+                 "population_growth_2021_2030", "actuals_to_feb_2010", "payments_up_to_and_including_2017_18_actual",
+                 "under_50_years_1_jul_to_14_dec_2021", "2024_25_estimate_2025_26_budget", "march_quarter_2021",
+                 "sep_2020_qtr", "to_date_2020", "ytd_2020", "jan_2019_2020", "2019_2020_2021"):
+        assert bf.period_in_name(name) == ("", "", name), name
+    assert bf.period_in_name("fy_2016_2017")[:2] == ("2016-17", "financial_year")
+    assert bf.period_in_name("2020_2021_final_entitlement_roads")[:2] == ("2020-21", "financial_year")
+    assert bf.period_in_name("2024_25_estimate_2024_25_budget")[:2] == ("2024-25", "financial_year")
+    assert bf.period_in_name("total_2019")[:2] == ("2019", "year")
+    assert bf.period_in_name("return_to_work_2019")[:2] == ("2019", "year")
+    assert bf.period_in_name("quarterly_average_2020")[:2] == ("2020", "year")
+    assert bf.period_in_name("as_at_30_june_2021")[:2] == ("2021-06-30", "date")
+    assert bf.period_in_name("s03_24_jul_2024_13_02")[:2] == ("2024-07-24", "date")
+
+
+def test_a_row_label_must_be_one_financial_year():
+    for v in ("2019-20", "FY 2019/20", "2019-20*", "2019-20 (a)", " 2019–20 ", "2019-20p", "2019-20 r", "2019-20†",
+              "2019-20:", "2019-20 total", "Total 2019-20", "2019-20 estimate", "Financial Year: 2019-20",
+              "2019-20 ... 2019-20"):
+        assert bf.row_period_value(v, "financial_year") == "2019-20", v
+    for v in ("2019-20 to 2021-22", "2019-20 (YTD)", "2008-12", "Total 2019-20 and 2020-21", "Source",
+              "2019-20 to date", "Q1 2019-20", "2019-20 first half", "2019-20 (from 2018)"):
+        assert bf.row_period_value(v, "financial_year") == "", v
+
+
+def test_commas_and_spaces_are_only_thousands_separators():
+    for raw, want in (("1,234", "1234"), ("1,234,567.5", "1234567.5"), ("1 234 567", "1234567"), ("$ 1,234", "1234"),
+                      ("- 5", "-5"), ("12 %", "12"), ("( 1,234 )", "-1234"), ("$ -5", "-5"), ("1234", "1234"), ("5,", "5"),
+                      ("1,234,", "1234")):
+        assert bf.parse_value(raw) == (want, ""), raw
+    for raw in ("1,2", "2,3", "1,23,456", "12 34", "5, 6", "1234,567", "10,00"):
+        assert bf.parse_value(raw) == ("", "text"), raw
