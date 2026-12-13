@@ -78,7 +78,10 @@ Living queue for foicommons. Read this first. Last updated 13 December 2026. His
     `scanned_wayback/skipped/*.csv`. ~0.6M Sonnet tokens.
 11. OPEN **First PR to `main`**: no `main` branch yet, and `dev` is the default branch of a public repo
     whose data is already live. Second review done 11 December (screen, publisher, harvesters; findings fixed
-    the same day, fix commit not re-reviewed). Done when: `main` exists via a reviewed PR.
+    the same day, fix commit not re-reviewed). Whole-repo review 13 December
+    (`docs/reviews/2026-12-13-pre-main-review.md`): 10 findings confirmed, none fixed yet; 2 are live
+    (wrong period on 1,388 published facts, wrong release date on 94 log rows). Done when: the findings are
+    fixed or dropped with a reason and `main` exists via a reviewed PR.
 12. OPEN **ANAO audits refresh: run from the laptop.** anao.gov.au does not answer GitHub's runners: three
     manual runs on 10 December timed out on the first request, the last on `04c20cd` with the project
     User-Agent and 3 s delay (run 48498059062), while the laptop gets HTTP 200. The workflow is switched off
