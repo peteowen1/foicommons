@@ -1,6 +1,6 @@
 # NEXT-STEPS
 
-Living queue for foicommons. Read this first. Last updated 12 December 2026. History: `docs/backlog/journal-2026-10.md`
+Living queue for foicommons. Read this first. Last updated 13 December 2026. History: `docs/backlog/journal-2026-10.md`
 (7-9 October sessions), `docs/backlog/journal-2026-11.md` (check-squad and naming detail). Decisions and things deliberately not done: `docs/DECISIONS.md`.
 
 ## Where it stands
@@ -92,6 +92,6 @@ Living queue for foicommons. Read this first. Last updated 12 December 2026. His
     uploaded; record in `data/pii/REMOVED-2026-12-11.md`, decision in `docs/DECISIONS.md`). Still unseen:
     one-word names, a first name and surname in separate columns, SURNAME/GIVEN ticket strings, names made
     only of ordinary words. Both classing passes were single Sonnet passes, not re-checked. Rerun the scan
-    after any export that adds tables: not yet rerun after the 12 December exports (2 tables added to the
-    dataset list, 30 facts added; both tables read by eye, no names seen). Done when: a different method (a tagger over the source page text,
+    after any export that adds tables: rerun 13 December after the 12 December exports (4,283 candidate values, 0 not
+    already classed, 0 withheld values back in the public files, 0 candidates in the 2 newly listed tables). Done when: a different method (a tagger over the source page text,
     or a hand sample of 200 published titles) has been run once and its misses counted.
