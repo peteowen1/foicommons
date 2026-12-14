@@ -165,11 +165,24 @@ def test_a_span_or_quarter_in_a_column_name_is_not_one_period():
 def test_a_row_label_must_be_one_financial_year():
     for v in ("2019-20", "FY 2019/20", "2019-20*", "2019-20 (a)", " 2019–20 ", "2019-20p", "2019-20 r", "2019-20†",
               "2019-20:", "2019-20 total", "Total 2019-20", "2019-20 estimate", "Financial Year: 2019-20",
-              "2019-20 ... 2019-20"):
+              "2019-20 ... 2019-20", "2019-2020", "FY 2019/2020", "2019 – 2020"):
         assert bf.row_period_value(v, "financial_year") == "2019-20", v
     for v in ("2019-20 to 2021-22", "2019-20 (YTD)", "2008-12", "Total 2019-20 and 2020-21", "Source",
-              "2019-20 to date", "Q1 2019-20", "2019-20 first half", "2019-20 (from 2018)"):
+              "2019-20 to date", "Q1 2019-20", "2019-20 first half", "2019-20 (from 2018)", "2001-2005"):
         assert bf.row_period_value(v, "financial_year") == "", v
+
+
+def test_a_span_gets_no_period_rather_than_the_title_period():
+    assert bf.unclear_period("2023-24 (YTD)", "") and bf.unclear_period("q1_2022", "")
+    assert bf.unclear_period("2015-16 as percentage of 2009-10", "")
+    assert not bf.unclear_period("2023-24", "2023-24") and not bf.unclear_period("Total", "")
+    assert not bf.unclear_period("number_of_claims", "") and not bf.unclear_period("system_2010", "")
+
+
+def test_a_model_year_range_column_is_not_the_period():
+    assert bf.ITEM_YEARS.search("year_range") and bf.ITEM_YEARS.search("model_year")
+    assert not bf.ITEM_YEARS.search("financial_year") and not bf.ITEM_YEARS.search("fy")
+    assert not bf.ITEM_YEARS.search("years_end_of_life_model") and not bf.ITEM_YEARS.search("date_range")
 
 
 def test_commas_and_spaces_are_only_thousands_separators():

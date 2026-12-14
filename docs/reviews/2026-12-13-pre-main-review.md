@@ -1,6 +1,7 @@
 # Review before the first PR to `main`
 
-Status as at 13 December 2026: live. 10 findings confirmed, none fixed yet. Queue: `docs/NEXT-STEPS.md` item 11.
+Status as at 14 December 2026: done. 9 findings fixed in `6099506` and the commit after it; finding 3 settled by
+changing the written rule (`docs/DECISIONS.md`). Outcome at the end of this file. Queue: `docs/NEXT-STEPS.md` item 11.
 
 `dev` at `367569d` (79 tracked files, 124 commits, no `main` branch). Three Sonnet reviewers read the code
 that no earlier review covered. Each finding below was then checked against the lines it names, and
@@ -100,3 +101,47 @@ pattern from `FIELD_RULES`. Not saved as scripts.
   table id and a hard-coded pass.
 - Discovery pages are saved to fixed file names, so a later response overwrites the raw copy of an earlier one.
 - `throttle()` keys on the exact host, so `example.gov.au` and `www.example.gov.au` wait separately.
+
+## Outcome, 14 December 2026
+
+One Sonnet reviewer read the fixes and found 2 regressions (a release field that also said "decision" lost
+its date; a financial-year row label with a letter or word after it lost its period). Both were fixed. Three
+more changes came from comparing the rebuilt export with the copy before it, and no reviewer has read them:
+a span row or column no longer takes the table title's period, a "2021-2022" row label is read as a
+financial year, and a `year_range` or `model_year` column is not a period.
+
+What changed in the public files, rebuilt export against the copy in `data/review/before_premain_2026-12-14/`.
+Counts of facts; the first four rows should be 0 or unchanged.
+
+| | Before | After |
+|---|---|---|
+| Facts | 221,336 | 221,336 |
+| Facts from a table where a check ran | 215,791 | 215,791 |
+| Rows changed in `tables.parquet` | | 0 |
+| Fact ids gone | | 0 |
+| Facts with a period | 113,084 | 112,007 |
+| Facts whose period changed (148 tables) | | 2,638 |
+| Facts whose value changed | | 2 |
+| Requests whose release date changed | | 2 |
+
+How: joins on `fact_id`, `table_id` and `request_id` between the two copies of `verified_facts.parquet`,
+`tables.parquet` and `requests.parquet`. Not saved as a script.
+
+The 2,638 period changes, by kind:
+
+| Kind | Facts | Tables |
+|---|---|---|
+| Span or quarter column: period removed | 1,301 | 98 |
+| Row label "2021-2022" now a financial year (583 had the title's month, 252 had none) | 835 | 33 |
+| Two years side by side: year corrected to a financial year | 459 | 12 |
+| Row label is a span: period removed | 28 | 6 |
+| Span column: row label's month used | 15 | 1 |
+
+- Finding 8 was smaller than first counted: 94 log rows matched the pattern, but only 2 requests in one log
+  changed their release date, because the other rows already took their date from another field.
+- Finding 10: the 2 changed values are one table's cells that begin with a comma (a number cut off on the
+  left). They were published as 99.00 and 109.00 and are now marked as text.
+- Not done: a quarter column gets no period, where a quarter label ("2022 Q2") would be better.
+- Slow step: `build_catalogue.py` took about 24 minutes of the rebuild and used under 3 minutes of processor
+  time; it waits on the disk while it opens about 140,000 small table files. `build_facts.py` plus the
+  export take 3.5 minutes. `docs/NEXT-STEPS.md` item 7.

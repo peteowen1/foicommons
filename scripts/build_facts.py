@@ -99,6 +99,9 @@ def row_period_value(v, dim):
     if dim == "financial_year":
         # the whole label must be one year: "2019-20 to 2021-22" and "2019-20 (YTD)" were read as 2019-20
         # (review, 13 December 2026)
+        m = re.fullmatch(r"(?:fy\s*)?((?:19|20)\d\d)\s*[-/–]\s*((?:19|20)\d\d)", v, re.I)   # "2021-2022"
+        if m:
+            return f"{m.group(1)}-{m.group(2)[2:]}" if int(m.group(2)) == int(m.group(1)) + 1 else ""
         years = {fy(x) for x in re.findall(FY, v)} - {""}
         if len(years) != 1 or NOT_ONE_FY.search(re.sub(FY, " ", v)):
             return ""
@@ -136,6 +139,16 @@ def period_in_name(name):
 # "to" joins two periods only beside a number, a month or "date": return_to_work_2019 is one year
 SPAN_IN_NAME = re.compile(rf"(?:\d|(?:^|_)(?:{MONTHS})[a-z]*)_to_|_to_(?:\d|(?:{MONTHS})|date|present)|^to_|(?:^|_)up_to(?:_|$)|"
                           r"(?:^|_)(?:ytd|until|since|between|q[1-4]|qtr|quarter)(?:_|$)")
+
+
+ITEM_YEARS = re.compile(r"(?:^|_)(?:year_range|model_years?|build_years?|years?_(?:built|manufactured))(?:_|$)", re.I)
+
+
+def unclear_period(text, found):
+    """True when a label or column name mentions a year but gave no single period ("2023-24 (YTD)",
+    q1_2022, "2015-16 as percentage of 2009-10"). Such a fact gets no period at all: the table title's period
+    is not its period (18 facts took a title's 2009-10 on the first run of the span rules, 14 December 2026)."""
+    return not found and bool(re.search(r"(?<![a-z0-9])(?:19|20)\d\d(?!\d)", text.lower())) and "system" not in text.lower()
 
 
 def _period_in_name(n):
@@ -327,16 +340,19 @@ def emit(tid, t, cs, rows):
     unit_default = t["units"].split(";")[0].split("(")[0].strip()[:60]
     for i, row in enumerate(rows, start=2):
         dims = {"geography": "", "geography_type": "", "category": "", "category_type": "", "other_dims": ""}
-        row_period, row_ptype = "", ""
+        row_period, row_ptype, row_unclear = "", "", False
         other = []
         for c in label:
             v = (row.get(c["column"]) or "").strip()
             d = c["dimension"]
             if d in GEO and not dims["geography"]:
                 dims["geography"], dims["geography_type"] = v, d
+            elif d in PERIOD and ITEM_YEARS.search(c["column"]):
+                continue   # year_range, model_year: years that describe the item (a car's build years), not when the number is from
             elif d in PERIOD and not row_period:
                 row_period = row_period_value(v, d)
                 row_ptype = d if row_period else ""
+                row_unclear = row_unclear or unclear_period(v, row_period)
             elif not dims["category"]:
                 # a column the agents called payment / payment_name / payment_type is the shared payment_type
                 ct = d if d in SHARED else ("payment_type" if re.fullmatch(r"payment(_name|_type)?", c["column"].lower()) else c["column"])
@@ -365,7 +381,7 @@ def emit(tid, t, cs, rows):
                 period, ptype, pfrom = p, pt, "column name"
             elif row_period:
                 period, ptype, pfrom = row_period, row_ptype, "row label"
-            elif tp:
+            elif tp and not row_unclear and not unclear_period(c["column"], p):
                 period, ptype, pfrom = tp, tpt, tsrc
             else:
                 period, ptype, pfrom = "", "", ""

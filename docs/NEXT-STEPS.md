@@ -1,6 +1,6 @@
 # NEXT-STEPS
 
-Living queue for foicommons. Read this first. Last updated 13 December 2026. History: `docs/backlog/journal-2026-10.md`
+Living queue for foicommons. Read this first. Last updated 14 December 2026. History: `docs/backlog/journal-2026-10.md`
 (7-9 October sessions), `docs/backlog/journal-2026-11.md` (check-squad and naming detail). Decisions and things deliberately not done: `docs/DECISIONS.md`.
 
 ## Where it stands
@@ -19,8 +19,8 @@ Living queue for foicommons. Read this first. Last updated 13 December 2026. His
   went public, so they were deleted on 10 December (Pete) and saved to `data/backup/`. Do not upload an
   archive to a release on this repo (`docs/rights.md`).
 - **Analysis**: `analyses/jobseeker-deaths/` (`rebuild.py`, 20 asserted figures).
-- **Tests**: `.github/workflows/tests.yml` runs `pytest tests` on every push and pull request (173 pass,
-  12 December).
+- **Tests**: `.github/workflows/tests.yml` runs `pytest tests` on every push and pull request (186 pass,
+  14 December; `Rscript tests/r/test_helpers.R` checks the fetch rules offline and is not in CI).
 - **Checks**: Haiku check squad after each chunk of work (see `CLAUDE.md`). Last run: seed 19, 10 December,
   on the 8-10 December extraction.
 
@@ -69,7 +69,10 @@ Living queue for foicommons. Read this first. Last updated 13 December 2026. His
    OAIC, IP Australia, AGD lead). Retry the 27 failed queries with `Rscript R/wayback.R size`; large domains
    need CDX paging.
 7. OPEN **Speed**: `table_captions.py` took 50 minutes on one process; give it the `--workers` pool from
-   `extract_tables.py` before the next run.
+   `extract_tables.py` before the next run. `build_catalogue.py` takes about 24 minutes and uses under 3
+   minutes of processor time (14 December): it opens about 140,000 small table files one by one. Keep each
+   table's column summary keyed on the file's size and time so an unchanged file is not reopened. Done when:
+   a rebuild after a one-table change takes under 5 minutes and gives the same catalogue.
 8. OPEN **Jericho follow-ups**: interactive SVG flow chart (current one is a mermaid placeholder); Newstart
    totals for 2007-2012 to turn FOI 19/20-073 partial-capacity counts into shares.
 9. OPEN **Chart-reading pass**: NDIS survey charts (FOI 2021-064), 1800RESPECT stats (16/17-082), up to 274
@@ -79,9 +82,9 @@ Living queue for foicommons. Read this first. Last updated 13 December 2026. His
 11. OPEN **First PR to `main`**: no `main` branch yet, and `dev` is the default branch of a public repo
     whose data is already live. Second review done 11 December (screen, publisher, harvesters; findings fixed
     the same day, fix commit not re-reviewed). Whole-repo review 13 December
-    (`docs/reviews/2026-12-13-pre-main-review.md`): 10 findings confirmed, none fixed yet; 2 are live
-    (wrong period on 1,388 published facts, wrong release date on 94 log rows). Done when: the findings are
-    fixed or dropped with a reason and `main` exists via a reviewed PR.
+    (`docs/reviews/2026-12-13-pre-main-review.md`): 10 findings, 9 fixed 14 December and 1 settled by
+    changing the rule; 2,638 published facts got a corrected or removed period. Three late fixes had no
+    reviewer. Left: create `main` at the first commit and open the PR. Done when: `main` exists via a reviewed PR.
 12. OPEN **ANAO audits refresh: run from the laptop.** anao.gov.au does not answer GitHub's runners: three
     manual runs on 10 December timed out on the first request, the last on `04c20cd` with the project
     User-Agent and 3 s delay (run 48498059062), while the laptop gets HTTP 200. The workflow is switched off
