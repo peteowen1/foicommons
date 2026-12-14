@@ -132,7 +132,7 @@ fields_of <- function(node) {
 extract_items <- function(doc, page_url, own_host, listing_url) {
   root <- clean_root(get_root(doc)); if (inherits(root, "xml_missing")) return(list(items = list(), main_text = ""))
   main_text <- node_text(root)
-  kg <- tryCatch(kept_groups(root), error = function(e) list()); member_paths <- unlist(lapply(kg, `[[`, "paths"))
+  kg <- tryCatch(kept_groups(root), error = function(e) { log_msg("kept_groups failed on %s: %s", page_url, conditionMessage(e)); list() }); member_paths <- unlist(lapply(kg, `[[`, "paths"))
   anchors <- xml_find_all(root, ".//a[@href]"); groups <- list(); order <- character()
   for (a in anchors) {
     href <- trimws(xml_attr(a, "href")); if (!nzchar(href) || grepl("^#|^javascript:", href, ignore.case = TRUE)) next
@@ -255,13 +255,23 @@ harvest_log <- function(log_slug, log_url, agency = "", mode = "full", max_docs 
     if (exists(url, envir = doc_done, inherits = FALSE)) {
       i <- get(url, envir = doc_done); return(list(status = mf$http_status[i], local_path = mf$local_path[i], sha256 = mf$sha256[i], bytes = mf$bytes[i], content_type = mf$content_type[i], note = "already downloaded", fetched_at = mf$fetched_at[i], skipped = TRUE))
     }
-    fn <- safe_name(substr(URLdecode(basename(url_path_noq(url))), 1, 110)); if (!nzchar(fn)) fn <- "download"
+    raw_bn <- basename(url_path_noq(url))
+    dec_bn <- tryCatch(URLdecode(raw_bn), error = function(e) raw_bn)
+    ext_m <- regexpr("\\.[A-Za-z0-9]{2,5}$", dec_bn)
+    if (ext_m > 1L) {
+      ext <- substr(dec_bn, ext_m, nchar(dec_bn))
+      stem <- substr(dec_bn, 1L, ext_m - 1L)
+      fn <- paste0(safe_name(substr(stem, 1L, max(1L, 110L - nchar(ext)))), safe_name(ext))
+    } else {
+      fn <- safe_name(substr(dec_bn, 1L, 110L))
+    }
+    if (!nzchar(fn)) fn <- "download"
     rel <- file.path("data", "raw", log_slug, paste0(substr(digest(url, algo = "md5"), 1, 8), "_", fn))
     dest <- file.path(FC_ROOT, rel); r <- hv_get(url, dest, kind = "doc")
     if (r$status == 0L) return(list(status = "", note = r$note, skipped = TRUE, nofetch = TRUE))
     out <- list(status = as.character(r$status), content_type = r$type %||% "", note = r$note %||% "", fetched_at = now_utc(), skipped = FALSE)
     if (r$status == 200 && file.exists(dest)) {
-      if (!grepl("\\.[A-Za-z0-9]{2,5}$", fn)) { e <- hv_ext_from_type(out$content_type); if (nzchar(e)) { nd <- paste0(dest, ".", e); file.rename(dest, nd); dest <- nd; rel <- paste0(rel, ".", e) } }
+      if (!grepl("\\.[A-Za-z0-9]{2,5}$", fn)) { e <- hv_ext_from_type(out$content_type); if (nzchar(e)) { nd <- paste0(dest, ".", e); if (file.exists(nd)) file.remove(nd); file.rename(dest, nd); dest <- nd; rel <- paste0(rel, ".", e) } }
       out$local_path <- rel; out$sha256 <- sha_file(dest); out$bytes <- as.character(file.size(dest)); assign(url, nrow(mf) + 1L, envir = doc_done)
       mf[nrow(mf) + 1, ] <<- NA_character_; mf$http_status[nrow(mf)] <<- "200"; mf$local_path[nrow(mf)] <<- rel; mf$doc_url[nrow(mf)] <<- url
       mf$sha256[nrow(mf)] <<- out$sha256; mf$bytes[nrow(mf)] <<- out$bytes; mf$content_type[nrow(mf)] <<- out$content_type; mf$fetched_at[nrow(mf)] <<- out$fetched_at
@@ -270,6 +280,9 @@ harvest_log <- function(log_slug, log_url, agency = "", mode = "full", max_docs 
     out
   }
   stop_all <- function() st$stopped != ""
+  looks_html <- function(f) {   # first 1 KB: no NUL bytes and no file signature (%PDF, PK zip, OLE)
+    b <- readBin(f, "raw", 1024); !any(b == as.raw(0)) && !grepl("^(%PDF|PK)", rawToChar(b[seq_len(min(4, length(b)))]))
+  }
   process_items <- function(items, page_url, listing_url, depth, detail_url = "", detail_text = "", parent = NULL, detail_queue = NULL) {
     new_details <- list()
     for (it in items) {
@@ -347,6 +360,13 @@ harvest_log <- function(log_slug, log_url, agency = "", mode = "full", max_docs 
     r <- fetch_page(d$url, sprintf("detail-%05d.html", dn))
     if (r$status != 200) { emit(list(link_type = "detail_error", depth = 1, listing_url = d$item$id, detail_url = d$url, http_status = as.character(r$status), note = r$note %||% "", fetched_at = now_utc(), item_id = d$item$id)); next }
     st$details <- st$details + 1
+    if (!looks_html(r$file)) {   # a "detail" link that redirects to a file (AFTRS /schedule-1-2/ -> a PDF): archive it as a document
+      dd <- if (mode == "full") download_doc(r$final_url %||% d$url) else list(note = "html_only mode: not downloaded")
+      if (!isTRUE(dd$skipped) && mode == "full") st$docs_new <- st$docs_new + 1
+      emit(c(list(link_type = "document", depth = 1, listing_url = d$item$id, detail_url = d$url, doc_url = r$final_url %||% d$url, item_id = d$item$id, title = d$item$title, item_text = d$item$text),
+             dd[intersect(names(dd), c("status", "local_path", "sha256", "bytes", "content_type", "note", "fetched_at"))] |> (\(x) setNames(x, sub("^status$", "http_status", names(x))))()))
+      next
+    }
     doc <- tryCatch(read_html(r$file), error = function(e) NULL); if (is.null(doc)) next
     ex <- extract_items(doc, d$url, own_host, log_url)
     emit(list(link_type = "detail_fetched", depth = 1, listing_url = "", detail_url = d$url, local_path = file.path(rel_dir, basename(r$file)), http_status = "200", fetched_at = now_utc(), item_id = d$item$id,

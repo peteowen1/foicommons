@@ -7,7 +7,18 @@ Checked 7 October 2026. User-Agent: `foicommons-archiver/0.1 (personal research 
 - robots.txt (www.dss.gov.au): no crawl-delay. Disallows `/search`, `/admin/`, `/taxonomy/` etc. The log and `/system/files/` are not disallowed. No terms page about automated access was found on the FOI pages; we apply 3s between requests.
 - Structure: each item is a "card" with Reference number (e.g. FOI LEX 56747), Release date, Publication date (some cards), Decision (e.g. Partial release; some cards lack it), Summary of request, and a list of PDF links with size labels. Files live under `/system/files/documents/YYYY-MM/`. Every label/value pair is kept in `extra_json`.
 - Items found: 349 item-document rows across 16 pages (about 315 unique reference numbers; some items have several PDFs).
-- Oddities: other DSS logs exist and are NOT yet archived: `portfolio-agencies-freedom-information-disclosure-log` and `portfolio-ministers-freedom-information-disclosure-log`. The older known file `https://dss.gov.au/system/files/foi-attachments/foi-2122-068-document.pdf` returns a 301 from the bare domain and is not on the current log (older log pre-dates the card layout); not yet followed up. Some PDFs are very large (up to ~160 MB).
+- Oddities: two other DSS logs, `portfolio-agencies-freedom-information-disclosure-log` and `portfolio-ministers-freedom-information-disclosure-log`, were archived by the all-agency harvest (`dss-portfolio-agencies`, `dss-portfolio-ministers`, complete 8 October 2026). The older log that pre-dates the card layout was recovered from the Internet Archive (see below). Some PDFs are very large (up to ~160 MB).
+
+- Internet Archive (checked 7 October 2026, CDX API, 5 queries 3s apart, project User-Agent; web.archive.org
+  has no robots.txt, it returns 404). The current log URL only exists from December 2024 (15 monthly
+  snapshots to October 2026), and its `/system/files/foi-attachments/` files were first captured in 2025 (29).
+  The history sits under DSS's OLD layout: log at `www.dss.gov.au/about-the-department/freedom-of-information/disclosure-log`
+  (captures from 2014; `?page=N` and per-financial-year views, e.g. `/disclosure-log-2014-15-financial-year`,
+  `?field_financial_year_tid=1286`), files under `/sites/default/files/documents/...`. 741 archived files
+  with "foi" in the path returned 200 (731 PDF), first captured 2014-2023, going back to FOI 11/12-034
+  (2012). About 154 match a filename we already hold, so roughly 587 are new. FOI 2122-068 is there:
+  `/sites/default/files/documents/foi/02_2022/foi-2122-068-document.pdf`, captured 4 July 2022.
+  The 741 is a floor: files whose path lacks "foi" were not counted.
 
 ## 2. Services Australia disclosure log
 - URL: https://www.servicesaustralia.gov.au/freedom-information-disclosure-log (single page, one table).
@@ -49,3 +60,48 @@ Tested with small caps on AFP, ASIC, ATSB (2025-26 page), ARC, APRA and the DSS 
 
 ## Known limits
 JavaScript-rendered logs are not handled (they show up as pages with no items). Detail pages are followed one level only. Search-form-only logs and logs behind blocked hosts are missing. Discovery picks the first FOI page it finds and can pick a wrong page.
+
+## Australian National Audit Office (checked 8 October 2026)
+
+No disclosure log found, and probably none exists. robots.txt allows the site (no crawl-delay). Homepage,
+`/about`, `/about/accountability-and-reporting` and four guessed FOI paths (all 404) show no FOI page; the
+only FOI link is the performance audit "Administration of the Freedom of Information Act 1982 by Selected
+Entities" (Report No. 32 of 2025-26), which links to the PMC, Treasury and Infrastructure logs. Discovery
+took those as ANAO's own (fixed in `R/build_registry.R`, `d203ba5`). Search summaries say the Auditor-General
+and ANAO are exempt from the FOI Act: UNVERIFIED against the Act text (Schedule 2).
+
+## All-agency harvest: what is recorded where (8 October 2026)
+
+The all-agency run (`run_full.sh`) checks robots.txt for every log before harvesting and records the result per
+log in `data/registry/agencies.csv` (`robots_ok`) and in the catalogue (`data/catalogue/logs.csv`). Those columns
+are the per-source record for the ~150 logs that have no section here; a source gets its own section when it
+needs a judgement call (terms, blocks, oddities). Every block is in `data/registry/blocked_hosts.csv` and the
+harvester never retries a blocked host.
+
+Blocks not described elsewhere in this file:
+
+- `www.acara.edu.au`: HTTP 403 on 2026-10-07 (challenge / access denied page); first URL `https://www.acara.edu.au/online-enquiry`
+- `parlinfo.aph.gov.au`: HTTP 403 on 2026-10-07 (3 consecutive 403 on documents); first URL `https://parlinfo.aph.gov.au/parlInfo/download/committees/estimate/28521/toc_pdf/Finance%20`
+- `service02.afca.org.au`: HTTP 403 on 2026-10-07 (challenge / access denied page); first URL `https://service02.afca.org.au/CaseFiles/FOSSIC/629909.pdf`
+- `www.awm.gov.au`: HTTP 429 on 2026-10-07 (429 rate limited); first URL `https://www.awm.gov.au/sites/default/files/2025-26-21-combined_0.pdf`
+- `www.ndis.gov.au`: HTTP 403 on 2026-10-08 (challenge / access denied page); first URL `https://www.ndis.gov.au/olddisability-related-health-supports`
+
+## ANAO performance audit listing (`scripts/fetch_anao_audits.py`), checked 10 December 2026
+
+- `https://www.anao.gov.au/robots.txt` (HTTP 200): the standard Drupal file. No `Crawl-delay`, and nothing
+  disallows `/pubs/performance-audit`. Terms of use page not read: UNVERIFIED.
+- The listing answered HTTP 200 to the project User-Agent from the laptop on 10 December. The same day a
+  GitHub Actions runner got a read timeout on the first request (run 48495456522), when the script still
+  sent a browser User-Agent and waited 0.8 s between pages. Both fixed that day: project User-Agent, 3 s
+  between requests, stop on 403 or 429.
+
+## OAIC FOI statistics on data.gov.au (`scripts/fetch_oaic_scorecard.py`), checked 10 December 2026
+
+- `https://data.gov.au/robots.txt` (HTTP 200) reads `User-agent: *`, `Disallow: /`, `Allow: /data/api/`.
+  The three workbooks the script downloads are under `/data/dataset/.../download/`, which that file
+  disallows. The script was written and run (9 December locally, 10 December from GitHub Actions) without
+  this check. Pete allowed these three downloads as an exception on 10 December (`docs/DECISIONS.md`).
+  The API (`/data/api/3/action/package_show`) lists the workbooks but does not serve their contents.
+- Terms of use not read: UNVERIFIED. The dataset page states CC BY 3.0 AU.
+- Fixed 10 December: project User-Agent, 3 s between the three downloads, workbooks saved as received
+  under `data/raw/oaic-scorecard/<date>/`, and the refresh stops if the workbook does not add up.
