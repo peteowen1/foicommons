@@ -83,8 +83,12 @@ Living queue for foicommons. Read this first. Last updated 14 December 2026. His
     whose data is already live. Second review done 11 December (screen, publisher, harvesters; findings fixed
     the same day, fix commit not re-reviewed). Whole-repo review 13 December
     (`docs/reviews/2026-12-13-pre-main-review.md`): 10 findings, 9 fixed 14 December and 1 settled by
-    changing the rule; 2,638 published facts got a corrected or removed period. Three late fixes had no
-    reviewer. Left: create `main` at the first commit and open the PR. Done when: `main` exists via a reviewed PR.
+    changing the rule; 2,638 published facts got a corrected or removed period. The three late fixes
+    were reviewed 14 December: 0 important findings, 3 nits (a `year_range` value is dropped rather than
+    kept as a label; the item-year rule would skip a column named like `financial_year_range`; no
+    end-to-end test of the new period wiring). `main` created at the first commit and
+    [PR 1](https://github.com/peteowen1/foicommons/pull/1) opened 14 December. Left: Pete merges it (merge
+    commit, keep `dev`). Done when: PR 1 is merged.
 12. OPEN **ANAO audits refresh: run from the laptop.** anao.gov.au does not answer GitHub's runners: three
     manual runs on 10 December timed out on the first request, the last on `04c20cd` with the project
     User-Agent and 3 s delay (run 48498059062), while the laptop gets HTTP 200. The workflow is switched off
