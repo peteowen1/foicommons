@@ -6,7 +6,7 @@
 #   "pillow",
 # ]
 # ///
-"""Resumable full-archive scanned-PDF triage using gemini-decision-1.
+"""Resumable full-archive scanned-PDF triage using gemini-decision-2.
 
 Benchmarked on 160 stratified ground-truth pages (scanned_wayback universe):
 - 768px grayscale @ 72 DPI: 0.9991 ROC-AUC, 100.0% recall (0 FN, 4/80 FP) at thr=0.50,
@@ -306,10 +306,10 @@ def score_image(
     img_bytes: bytes,
     sha256_hex: str,
     *,
-    model: str = "gemini-decision-1",
+    model: str = "gemini-decision-2",
     max_retries: int = 4,
 ) -> dict:
-    """Call gemini-decision-1 using thread-local keep-alive client with backoff."""
+    """Call gemini-decision-2 using thread-local keep-alive client with backoff."""
     last_exc: Exception | None = None
     for attempt in range(max_retries):
         try:
@@ -424,7 +424,7 @@ def export_triage_outputs(
 
 
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(description="Resumable high-throughput gemini-decision-1 FOI archive triage")
+    ap = argparse.ArgumentParser(description="Resumable high-throughput gemini-decision-2 FOI archive triage")
     ap.add_argument("--survey", type=Path, action="append", help="Survey CSV path (repeatable; defaults to all 3)")
     ap.add_argument("--out-dir", type=Path, default=DEFAULT_OUT_DIR)
     ap.add_argument("--source", action="append", help="Filter to specific agency source(s), repeatable")

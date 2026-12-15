@@ -6,14 +6,14 @@
 #   "pillow",
 # ]
 # ///
-"""Benchmark gemini-decision-1 calibrated page triage against Haiku 5.5 ground truth
+"""Benchmark gemini-decision-2 calibrated page triage against Haiku 5.5 ground truth
 on C:\\dev\\foicommons\\data\\extract\\vision\\scanned_wayback\\ (6,886-page universe).
 
 Uses page_features.csv (all 6,886 pages) + triage.json (629 positive stats/chart pages
 and 63 full-size borderline negatives) to draw a stratified sample of 80 positives
 (stats/chart) and 80 true negatives (pages rejected by Haiku triage from the full
 6,886-page universe). Pre-renders PDF pages sequentially on the main thread (PDFium is
-not thread-safe), then queries gemini-decision-1 concurrently and reports ROC-AUC,
+not thread-safe), then queries gemini-decision-2 concurrently and reports ROC-AUC,
 threshold sweep, token usage, and projected cost for all 171,891 scanned archive pages.
 """
 
@@ -62,7 +62,7 @@ def render_page_jpeg(pdf_path: str, page_1based: int, dpi: int = 100) -> bytes:
 def score_image(item: dict, img_bytes: bytes) -> dict:
     client = genai.Client(http_options={"api_version": "v1beta"})
     res = client.decisions.create(
-        model="gemini-decision-1",
+        model="gemini-decision-2",
         input=[{"type": "image", "data": img_bytes, "mime_type": "image/jpeg"}],
         questions={
             "page_kind": {
