@@ -87,8 +87,9 @@ Living queue for foicommons. Read this first. Last updated 14 December 2026. His
     were reviewed 14 December: 0 important findings, 3 nits (a `year_range` value is dropped rather than
     kept as a label; the item-year rule would skip a column named like `financial_year_range`; no
     end-to-end test of the new period wiring). `main` created at the first commit and
-    [PR 1](https://github.com/peteowen1/foicommons/pull/1) opened 14 December. Left: Pete merges it (merge
-    commit, keep `dev`). Done when: PR 1 is merged.
+    [PR 1](https://github.com/peteowen1/foicommons/pull/1) merged 14 December (merge commit
+    `18185c3`, tests passed on `main`, `dev` kept as the default branch). Left: the 3 nits above. Done
+    when: each is fixed or dropped.
 12. OPEN **ANAO audits refresh: run from the laptop.** anao.gov.au does not answer GitHub's runners: three
     manual runs on 10 December timed out on the first request, the last on `04c20cd` with the project
     User-Agent and 3 s delay (run 48498059062), while the laptop gets HTTP 200. The workflow is switched off
