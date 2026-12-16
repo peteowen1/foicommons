@@ -106,3 +106,10 @@ Living queue for foicommons. Read this first. Last updated 14 December 2026. His
     after any export that adds tables: rerun 13 December after the 12 December exports (4,283 candidate values, 0 not
     already classed, 0 withheld values back in the public files, 0 candidates in the 2 newly listed tables). Done when: a different method (a tagger over the source page text,
     or a hand sample of 200 published titles) has been run once and its misses counted.
+14. OPEN **Scanned-page triage: benchmark not rerun on the new model.** `5ec763f` (16 December) switched
+    `scripts/triage_decisions_archive.py` and `scripts/benchmark_decisions_triage.py` from
+    `gemini-decision-1` to `gemini-decision-2`. The figures in the archive script's docstring (0.9991
+    ROC-AUC, 0 of 80 positives missed, 4 of 80 false alarms, n = 160 pages) were measured on
+    `gemini-decision-1`; no rerun on the new model was found (only the diff was read). Both scripts make
+    paid model calls, so running them is Pete's call. Done when: the benchmark has been rerun on
+    `gemini-decision-2` and the docstring carries its figures, or the switch is reverted.
