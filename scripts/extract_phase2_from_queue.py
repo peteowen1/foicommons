@@ -45,6 +45,7 @@ import hashlib
 import io
 import json
 import os
+import queue
 import random
 import re
 import sys
@@ -85,6 +86,7 @@ SKIP_META_DIRS = {
     "decisions_v2_rank",
     "phase2_top500",
     "phase2_top2500",
+    "phase2_full_clean",
     "sheets",
     "packed",
 }
@@ -358,6 +360,74 @@ def extract_usage_tokens(usage: Any) -> tuple[int, int, int]:
     return in_tok, billed_out, thought_tok
 
 
+class _OCRPool:
+    """Bounded thread-safe pool of RapidOCR instances with strict ONNX thread caps (no busy-spin)."""
+
+    def __init__(self, max_workers: int = 4, intra_op_threads: int = 1) -> None:
+        self._max_workers = max(1, int(max_workers))
+        self._intra_op_threads = max(1, int(intra_op_threads))
+        self._pool: queue.Queue[Any] = queue.Queue(maxsize=self._max_workers)
+        self._created = 0
+        self._init_lock = threading.Lock()
+
+    def _create_engine(self) -> Any:
+        from onnxruntime import GraphOptimizationLevel, InferenceSession, SessionOptions
+        from rapidocr_onnxruntime import RapidOCR
+
+        engine = RapidOCR(use_angle_cls=False)
+        if hasattr(getattr(engine, "text_recognizer", None), "rec_batch_num"):
+            engine.text_recognizer.rec_batch_num = 16
+        # rapidocr_onnxruntime<=1.3 ignores intra_op_num_threads kwargs and spawns 24+ spinning
+        # ONNX threads per session; re-bind Det and Rec with strict thread caps and no busy-spin.
+        for wrapper in (
+            getattr(getattr(engine, "text_detector", None), "infer", None),
+            getattr(getattr(engine, "text_recognizer", None), "session", None),
+        ):
+            sess = getattr(wrapper, "session", None)
+            model_path = getattr(sess, "_model_path", None)
+            if wrapper is None or not model_path:
+                continue
+            so = SessionOptions()
+            so.log_severity_level = 4
+            so.enable_cpu_mem_arena = True
+            so.graph_optimization_level = GraphOptimizationLevel.ORT_ENABLE_ALL
+            so.intra_op_num_threads = self._intra_op_threads
+            so.inter_op_num_threads = 1
+            so.add_session_config_entry("session.intra_op.allow_spinning", "0")
+            so.add_session_config_entry("session.inter_op.allow_spinning", "0")
+            wrapper.session = InferenceSession(
+                model_path,
+                sess_options=so,
+                providers=["CPUExecutionProvider"],
+            )
+        return engine
+
+    def _borrow(self) -> Any:
+        try:
+            return self._pool.get_nowait()
+        except queue.Empty:
+            pass
+        create_new = False
+        with self._init_lock:
+            if self._created < self._max_workers:
+                self._created += 1
+                create_new = True
+        if create_new:
+            return self._create_engine()
+        return self._pool.get()
+
+    def _release(self, engine: Any) -> None:
+        self._pool.put(engine)
+
+    def run_ocr(self, img_array: Any) -> list[Any]:
+        engine = self._borrow()
+        try:
+            res, _ = engine(img_array)
+            return res or []
+        finally:
+            self._release(engine)
+
+
 def render_page_and_ocr_safe(
     pdf_path: str,
     page: int,
@@ -365,6 +435,7 @@ def render_page_and_ocr_safe(
     ocr_dpi: int,
     ocr_json_path: Path | None,
     run_ocr: bool,
+    ocr_pool: _OCRPool | None = None,
 ) -> tuple[bytes, bool, int]:
     """Render page via PDFium, run RapidOCR on numpy arrays (compatible with RapidOCR 1.4+), auto-rotate."""
     import pypdfium2 as pdfium
@@ -374,11 +445,15 @@ def render_page_and_ocr_safe(
         doc = pdfium.PdfDocument(pdf_path)
         try:
             pg = doc[page - 1]
+            pw, ph = pg.get_size()
+            max_pt = max(float(pw), float(ph), 1.0)
             im_ocr = None
             if run_ocr and ocr_json_path is not None and not ocr_json_path.exists():
-                bm_ocr = pg.render(scale=ocr_dpi / 72.0)
+                ocr_scale = min(ocr_dpi / 72.0, 2600.0 / max_pt)
+                bm_ocr = pg.render(scale=ocr_scale)
                 im_ocr = bm_ocr.to_pil().convert("RGB")
-            bm_vis = pg.render(scale=vision_dpi / 72.0)
+            vis_scale = min(vision_dpi / 72.0, 2200.0 / max_pt)
+            bm_vis = pg.render(scale=vis_scale)
             im_vis = bm_vis.to_pil().convert("RGB")
         finally:
             doc.close()
@@ -387,16 +462,25 @@ def render_page_and_ocr_safe(
     ocr_res: list[Any] = []
     if run_ocr and ocr_json_path is not None:
         if im_ocr is not None:
-            with tv._OCR_LOCK:
-                ocr = tv._get_ocr()
-                res, _ = ocr(np.asarray(im_ocr))
-                res = res or []
+            if ocr_pool is not None:
+                res = ocr_pool.run_ocr(np.asarray(im_ocr))
                 if tv._is_sideways(res):
                     rotated = True
                     im_rot = im_ocr.rotate(-90, expand=True)
-                    res2, _ = ocr(np.asarray(im_rot))
+                    res2 = ocr_pool.run_ocr(np.asarray(im_rot))
                     if res2 and len(res2) >= len(res):
                         res = res2
+            else:
+                with tv._OCR_LOCK:
+                    ocr = tv._get_ocr()
+                    res, _ = ocr(np.asarray(im_ocr))
+                    res = res or []
+                    if tv._is_sideways(res):
+                        rotated = True
+                        im_rot = im_ocr.rotate(-90, expand=True)
+                        res2, _ = ocr(np.asarray(im_rot))
+                        if res2 and len(res2) >= len(res):
+                            res = res2
             ocr_res = res
             ocr_json_path.parent.mkdir(parents=True, exist_ok=True)
             ocr_json_path.write_text(json.dumps(res), encoding="utf-8")
@@ -522,6 +606,8 @@ def call_gemini_extract_queue_page(
                 _save(attempt, error_type=type(exc).__name__, error=str(exc))
             if "402" in msg or "payment_required" in msg or "prepayment credits are depleted" in msg:
                 raise RuntimeError(f"BILLING_402: {exc}") from exc
+            if "monthly spending cap" in msg or "project spend cap" in msg:
+                raise RuntimeError(f"BILLING_SPEND_CAP: {exc}") from exc
             if "recitation" in msg or "prohibited_content" in msg:
                 return refused_queue_page(), 0, 0, 0
             if attempt + 1 < max_retries:
@@ -1059,6 +1145,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     ap.add_argument("--limit", type=int, default=500, help="Max NEW uncached pages to extract (default 500)")
     ap.add_argument("--workers", type=int, default=12, help="Concurrent API workers (default 12)")
+    ap.add_argument("--ocr-workers", type=int, default=4, help="Concurrent RapidOCR CPU worker instances (default 4)")
     ap.add_argument("--model", default="gemini-3.5-flash-lite", help="Pass-1 Gemini model ID")
     ap.add_argument("--repair-model", default="gemini-3.8-flash", help="Escalation model for failed table checks")
     ap.add_argument("--service-tier", default="flex", choices=["flex", "standard"])
@@ -1163,6 +1250,7 @@ def main(argv: list[str] | None = None) -> int:
     budget_lock = threading.Lock()
     write_lock = threading.Lock()
     stop_event = threading.Event()
+    ocr_pool = _OCRPool(max_workers=args.ocr_workers)
     committed_cost = 0.0 if cap_tracks_new_only else prior_run_cost
     reserved_cost = 0.0
     stats = Counter()
@@ -1203,17 +1291,11 @@ def main(argv: list[str] | None = None) -> int:
         ocr_path = args.out_dir / "ocr" / src_slug / fkey / f"p{pg:04d}.json"
         raw_stem = args.out_dir / "raw_responses" / src_slug / fkey / f"p{pg:04d}"
 
-        # Run RapidOCR upfront on table-likely pages (or all); lazy on-demand if a chart page yields table/chart_labeled
+        # Run RapidOCR upfront on stats pages (or all); lazy on-demand if a chart page yields table/chart_labeled
         eff_ocr_mode = "none" if args.skip_ocr else args.ocr_mode
         run_ocr_here = (
             eff_ocr_mode == "all"
-            or (
-                eff_ocr_mode == "auto"
-                and (
-                    str(row.get("triage_kind") or "") == "stats"
-                    or float(row.get("p_extractable_numeric_table") or 0.0) >= 0.30
-                )
-            )
+            or (eff_ocr_mode == "auto" and str(row.get("triage_kind") or "") == "stats")
         )
         try:
             jpeg_bytes, rotated, _ocr_nums = render_page_and_ocr_safe(
@@ -1223,6 +1305,7 @@ def main(argv: list[str] | None = None) -> int:
                 ocr_dpi=args.ocr_dpi,
                 ocr_json_path=ocr_path,
                 run_ocr=run_ocr_here,
+                ocr_pool=ocr_pool,
             )
             parsed, in_tok, out_tok, thought_tok = call_gemini_extract_queue_page(
                 jpeg_bytes=jpeg_bytes,
@@ -1256,6 +1339,7 @@ def main(argv: list[str] | None = None) -> int:
                 ocr_dpi=args.ocr_dpi,
                 ocr_json_path=ocr_path,
                 run_ocr=True,
+                ocr_pool=ocr_pool,
             )
             run_ocr_here = True
 
@@ -1375,8 +1459,8 @@ def main(argv: list[str] | None = None) -> int:
                     stats["errors"] += 1
                     consecutive_errors += 1
                     print(f"ERR qr={r['queue_rank']} {r['rel_path']} p{r['page']}: {exc}", file=sys.stderr, flush=True)
-                    if "BILLING_402" in str(exc) or consecutive_errors >= max_consecutive_errors:
-                        print("STOPPING: billing 402 or consecutive error circuit breaker tripped.", file=sys.stderr, flush=True)
+                    if "BILLING_402" in str(exc) or "BILLING_SPEND_CAP" in str(exc) or consecutive_errors >= max_consecutive_errors:
+                        print("STOPPING: billing/spend-cap or consecutive error circuit breaker tripped.", file=sys.stderr, flush=True)
                         stop_event.set()
                     continue
                 if rec.get("skipped_cap"):

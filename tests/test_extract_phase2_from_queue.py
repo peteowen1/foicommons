@@ -175,6 +175,20 @@ def test_call_gemini_extract_queue_page_and_errors(tmp_path: Path) -> None:
             b"jpegbytes", row, "gemini-3.5-flash-lite", "high", client=_FakeClient([RuntimeError("402 payment_required")])
         )
 
+    # HTTP 429 monthly spending cap -> immediate BILLING_SPEND_CAP error (no retries)
+    cap_client = _FakeClient(
+        [
+            RuntimeError("Error code: 429 - Your project is temporarily rate-limited to prevent exceeding its monthly spending cap."),
+            json.dumps(payload),
+        ]
+    )
+    with pytest.raises(RuntimeError, match="BILLING_SPEND_CAP"):
+        epq.call_gemini_extract_queue_page(
+            b"jpegbytes", row, "gemini-3.5-flash-lite", "high", client=cap_client
+        )
+    # Second reply was never consumed because it fast-failed on attempt 1
+    assert len(cap_client._replies) == 1
+
 
 def test_serialize_queue_item_auto_reclassifies_unlabeled_chart(tmp_path: Path) -> None:
     out_dir = tmp_path / "vision" / "phase2_top500"
@@ -440,4 +454,22 @@ def test_seed_run_checkpoint_and_new_batch_summary(tmp_path: Path) -> None:
     assert summary["new_batch"]["verification_pass_rate_pct"] == 100.0
     assert len(summary["top_20_new_datasets"]) == 1
     assert summary["top_20_new_datasets"][0]["agency"] == "Department of Veterans' Affairs"
+
+
+def test_ocr_pool_and_skip_meta_dirs() -> None:
+    assert "phase2_full_clean" in epq.SKIP_META_DIRS
+
+    created = 0
+
+    class _FakeOCRPool(epq._OCRPool):
+        def _create_engine(self):
+            nonlocal created
+            created += 1
+            return lambda arr: ([(arr, "123", 0.99)], None)
+
+    pool = _FakeOCRPool(max_workers=2, intra_op_threads=1)
+    assert pool.run_ocr("img1") == [("img1", "123", 0.99)]
+    assert pool.run_ocr("img2") == [("img2", "123", 0.99)]
+    # Single-threaded sequential calls reuse the first created engine without spawning extra instances
+    assert created == 1
 
