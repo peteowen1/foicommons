@@ -84,6 +84,7 @@ SKIP_META_DIRS = {
     "decisions_triage",
     "decisions_v2_rank",
     "phase2_top500",
+    "phase2_top2500",
     "sheets",
     "packed",
 }
@@ -684,6 +685,84 @@ def _dataset_compelling_score(row: dict[str, Any]) -> float:
     return round(score, 3)
 
 
+def seed_run_checkpoint(seed_ckpt: Path | None, run_ckpt: Path) -> set[str]:
+    """Ensure records from `seed_ckpt` exist in `run_ckpt` (deduped by render_sha256) and return seeded keys."""
+    if not seed_ckpt or not seed_ckpt.exists():
+        return set()
+    seed_records = load_extractions_jsonl(seed_ckpt)
+    seed_keys: set[str] = set()
+    for rec in seed_records:
+        k = str(rec.get("render_sha256") or f"{rec.get('rel_path')}|{rec.get('page')}")
+        if k:
+            seed_keys.add(k)
+
+    if seed_ckpt.resolve() == run_ckpt.resolve():
+        return seed_keys
+
+    existing_records = load_extractions_jsonl(run_ckpt)
+    existing_keys = {
+        str(rec.get("render_sha256") or f"{rec.get('rel_path')}|{rec.get('page')}")
+        for rec in existing_records
+    }
+    to_append = [
+        rec for rec in seed_records
+        if str(rec.get("render_sha256") or f"{rec.get('rel_path')}|{rec.get('page')}") not in existing_keys
+    ]
+    if to_append:
+        run_ckpt.parent.mkdir(parents=True, exist_ok=True)
+        with run_ckpt.open("a", encoding="utf-8") as fh:
+            for rec in to_append:
+                fh.write(json.dumps(rec, ensure_ascii=False) + "\n")
+    return seed_keys
+
+
+def _select_top_diverse_datasets(rows: list[dict[str, Any]], top_n: int = 15) -> list[dict[str, Any]]:
+    """Select top N diverse datasets across docs/agencies."""
+    scored_candidates: list[tuple[float, dict[str, Any]]] = []
+    for row in rows:
+        if row["n_rows"] < 2 or row["n_cols"] < 2:
+            continue
+        scored_candidates.append((_dataset_compelling_score(row), row))
+    scored_candidates.sort(key=lambda pair: (-pair[0], pair[1]["queue_rank"], pair[1]["item_idx"]))
+
+    chosen: list[dict[str, Any]] = []
+    doc_counts = Counter()
+    agency_counts = Counter()
+    for sc, row in scored_candidates:
+        if len(chosen) >= top_n:
+            break
+        did = row["doc_id"] or row["rel_path"]
+        ag = row["canonical_agency"]
+        if doc_counts[did] >= 1 or agency_counts[ag] >= 3:
+            continue
+        doc_counts[did] += 1
+        agency_counts[ag] += 1
+        chosen.append(_format_top_dataset(row, sc, len(chosen) + 1))
+
+    used_csvs = {d["csv_path"] for d in chosen}
+    for sc, row in scored_candidates:
+        if len(chosen) >= top_n:
+            break
+        if row["csv_path"] in used_csvs:
+            continue
+        did = row["doc_id"] or row["rel_path"]
+        if doc_counts[did] >= 2:
+            continue
+        doc_counts[did] += 1
+        used_csvs.add(row["csv_path"])
+        chosen.append(_format_top_dataset(row, sc, len(chosen) + 1))
+    return chosen
+
+
+def _verification_pass_rate(verify_counts: Counter[str]) -> float | None:
+    passed = int(verify_counts.get("pass", 0))
+    flagged = int(verify_counts.get("flag", 0))
+    verifiable = passed + flagged
+    if verifiable == 0:
+        return None
+    return round(100.0 * passed / verifiable, 2)
+
+
 def build_catalog_and_summary(
     records: list[dict[str, Any]],
     queue_stats: dict[str, int],
@@ -694,12 +773,17 @@ def build_catalog_and_summary(
     repair_model: str = "",
     service_tier: str = "flex",
     budget_cap_usd: float = 2.20,
+    seed_keys: set[str] | None = None,
 ) -> tuple[pd.DataFrame, dict[str, Any]]:
-    """Build flattened `catalog.parquet` and `phase2_top500_summary.json` from extraction records."""
+    """Build flattened `catalog.parquet` and summary JSON from extraction records."""
     flat_rows: list[dict[str, Any]] = []
+    new_flat_rows: list[dict[str, Any]] = []
     status_counts = Counter()
     kind_counts = Counter()
     verify_counts = Counter()
+    new_status_counts = Counter()
+    new_kind_counts = Counter()
+    new_verify_counts = Counter()
     agency_stats: dict[str, dict[str, Any]] = defaultdict(
         lambda: {"pages": 0, "extracted_pages": 0, "items": 0, "tables": 0, "charts_labeled": 0, "charts_axis_read": 0, "rows": 0, "cost_usd": 0.0}
     )
@@ -711,12 +795,27 @@ def build_catalog_and_summary(
     repaired_pages = 0
     latencies: list[float] = []
 
+    seed_set = seed_keys or set()
+    new_pages = 0
+    new_succeeded = 0
+    new_in = 0
+    new_out = 0
+    new_thought = 0
+    new_cost = 0.0
+    new_repaired = 0
+    new_agencies: set[str] = set()
+
     for rec in records:
+        rec_key = str(rec.get("render_sha256") or f"{rec.get('rel_path')}|{rec.get('page')}")
+        is_new = rec_key not in seed_set
         st = str(rec.get("page_status") or "unknown")
         status_counts[st] += 1
-        total_in += int(rec.get("input_tokens") or 0)
-        total_out += int(rec.get("output_tokens") or 0)
-        total_thought += int(rec.get("thought_tokens") or 0)
+        r_in = int(rec.get("input_tokens") or 0)
+        r_out = int(rec.get("output_tokens") or 0)
+        r_th = int(rec.get("thought_tokens") or 0)
+        total_in += r_in
+        total_out += r_out
+        total_thought += r_th
         c = float(rec.get("cost_usd") or 0.0)
         total_cost += c
         if rec.get("repaired"):
@@ -732,12 +831,29 @@ def build_catalog_and_summary(
         if st == "extracted" and items:
             ag["extracted_pages"] += 1
 
+        if is_new:
+            new_pages += 1
+            new_status_counts[st] += 1
+            new_in += r_in
+            new_out += r_out
+            new_thought += r_th
+            new_cost += c
+            new_agencies.add(agency)
+            if rec.get("repaired"):
+                new_repaired += 1
+            if st == "extracted" and items:
+                new_succeeded += 1
+
         for it in items:
             sk = str(it.get("source_kind") or "table")
             kind_counts[sk] += 1
             vs = str(it.get("verify_status") or "")
             if vs:
                 verify_counts[vs] += 1
+            if is_new:
+                new_kind_counts[sk] += 1
+                if vs:
+                    new_verify_counts[vs] += 1
             nr = int(it.get("n_rows") or 0)
             nc = int(it.get("n_cols") or 0)
             ag["items"] += 1
@@ -749,44 +865,46 @@ def build_catalog_and_summary(
             else:
                 ag["charts_axis_read"] += 1
 
-            flat_rows.append(
-                {
-                    "queue_rank": int(rec.get("queue_rank") or 0),
-                    "overall_rank": int(rec.get("overall_rank") or 0),
-                    "composite_rank_score": float(rec.get("composite_rank_score") or 0.0),
-                    "canonical_agency": agency,
-                    "canonical_agency_slug": str(rec.get("canonical_agency_slug") or ""),
-                    "source": str(rec.get("source") or ""),
-                    "reference": str(rec.get("reference") or ""),
-                    "doc_id": str(rec.get("doc_id") or ""),
-                    "doc_title": str(rec.get("doc_title") or ""),
-                    "rel_path": str(rec.get("rel_path") or ""),
-                    "page": int(rec.get("page") or 0),
-                    "triage_kind": str(rec.get("triage_kind") or ""),
-                    "public_interest_topic": str(rec.get("public_interest_topic") or ""),
-                    "item_idx": int(it.get("item_idx") or 1),
-                    "source_kind": sk,
-                    "is_approximate": bool(it.get("is_approximate", sk == "chart_axis_read")),
-                    "title": str(it.get("title") or ""),
-                    "units": str(it.get("units") or ""),
-                    "time_span": str(it.get("time_span") or ""),
-                    "n_rows": nr,
-                    "n_cols": nc,
-                    "columns_json": json.dumps(it.get("columns") or [], ensure_ascii=False),
-                    "headline_finding": str(it.get("headline_finding") or ""),
-                    "notes": str(it.get("notes") or ""),
-                    "verify_status": vs,
-                    "verify_ocr": str(it.get("verify_ocr") or ""),
-                    "verify_row_sums": str(it.get("verify_row_sums") or ""),
-                    "verify_col_totals": str(it.get("verify_col_totals") or ""),
-                    "csv_path": str(it.get("csv_path") or ""),
-                    "meta_path": str(it.get("meta_path") or ""),
-                    "model": str(rec.get("model") or model),
-                    "repaired": bool(rec.get("repaired")),
-                    "cost_usd": round(c, 6),
-                    "render_sha256": str(rec.get("render_sha256") or ""),
-                }
-            )
+            flat_row = {
+                "queue_rank": int(rec.get("queue_rank") or 0),
+                "overall_rank": int(rec.get("overall_rank") or 0),
+                "composite_rank_score": float(rec.get("composite_rank_score") or 0.0),
+                "canonical_agency": agency,
+                "canonical_agency_slug": str(rec.get("canonical_agency_slug") or ""),
+                "source": str(rec.get("source") or ""),
+                "reference": str(rec.get("reference") or ""),
+                "doc_id": str(rec.get("doc_id") or ""),
+                "doc_title": str(rec.get("doc_title") or ""),
+                "rel_path": str(rec.get("rel_path") or ""),
+                "page": int(rec.get("page") or 0),
+                "triage_kind": str(rec.get("triage_kind") or ""),
+                "public_interest_topic": str(rec.get("public_interest_topic") or ""),
+                "item_idx": int(it.get("item_idx") or 1),
+                "source_kind": sk,
+                "is_approximate": bool(it.get("is_approximate", sk == "chart_axis_read")),
+                "title": str(it.get("title") or ""),
+                "units": str(it.get("units") or ""),
+                "time_span": str(it.get("time_span") or ""),
+                "n_rows": nr,
+                "n_cols": nc,
+                "columns_json": json.dumps(it.get("columns") or [], ensure_ascii=False),
+                "headline_finding": str(it.get("headline_finding") or ""),
+                "notes": str(it.get("notes") or ""),
+                "verify_status": vs,
+                "verify_ocr": str(it.get("verify_ocr") or ""),
+                "verify_row_sums": str(it.get("verify_row_sums") or ""),
+                "verify_col_totals": str(it.get("verify_col_totals") or ""),
+                "csv_path": str(it.get("csv_path") or ""),
+                "meta_path": str(it.get("meta_path") or ""),
+                "model": str(rec.get("model") or model),
+                "repaired": bool(rec.get("repaired")),
+                "cost_usd": round(c, 6),
+                "render_sha256": str(rec.get("render_sha256") or ""),
+                "is_new_batch": is_new,
+            }
+            flat_rows.append(flat_row)
+            if is_new:
+                new_flat_rows.append(flat_row)
 
     catalog_df = pd.DataFrame(flat_rows)
     catalog_parquet.parent.mkdir(parents=True, exist_ok=True)
@@ -797,46 +915,14 @@ def build_catalog_and_summary(
         empty_schema = pa.schema([("queue_rank", pa.int64()), ("title", pa.string())])
         pq.write_table(pa.Table.from_pylist([], schema=empty_schema), catalog_parquet, compression="snappy")
 
-    # Select top 15 most compelling newly extracted datasets (diverse across docs/agencies)
-    scored_candidates: list[tuple[float, dict[str, Any]]] = []
-    for row in flat_rows:
-        if row["n_rows"] < 2 or row["n_cols"] < 2:
-            continue
-        scored_candidates.append((_dataset_compelling_score(row), row))
-    scored_candidates.sort(key=lambda pair: (-pair[0], pair[1]["queue_rank"], pair[1]["item_idx"]))
-
-    top_15: list[dict[str, Any]] = []
-    doc_counts = Counter()
-    agency_counts = Counter()
-    # First pass: at most 1 per doc and 3 per agency to highlight breadth
-    for sc, row in scored_candidates:
-        if len(top_15) >= 15:
-            break
-        did = row["doc_id"] or row["rel_path"]
-        ag = row["canonical_agency"]
-        if doc_counts[did] >= 1 or agency_counts[ag] >= 3:
-            continue
-        doc_counts[did] += 1
-        agency_counts[ag] += 1
-        top_15.append(_format_top_dataset(row, sc, len(top_15) + 1))
-
-    # Backfill if fewer than 15 after strict diversity cap
-    used_csvs = {d["csv_path"] for d in top_15}
-    for sc, row in scored_candidates:
-        if len(top_15) >= 15:
-            break
-        if row["csv_path"] in used_csvs:
-            continue
-        did = row["doc_id"] or row["rel_path"]
-        if doc_counts[did] >= 2:
-            continue
-        doc_counts[did] += 1
-        used_csvs.add(row["csv_path"])
-        top_15.append(_format_top_dataset(row, sc, len(top_15) + 1))
+    top_15 = _select_top_diverse_datasets(flat_rows, top_n=15)
+    top_20 = _select_top_diverse_datasets(flat_rows, top_n=20)
+    top_20_new = _select_top_diverse_datasets(new_flat_rows, top_n=20)
 
     n_attempted = len(records)
     n_succeeded = sum(1 for r in records if r.get("page_status") == "extracted" and (r.get("items") or []))
     total_rows = int(sum(r["n_rows"] for r in flat_rows))
+    new_total_rows = int(sum(r["n_rows"] for r in new_flat_rows))
 
     agencies_ranked = sorted(
         (
@@ -881,6 +967,28 @@ def build_catalog_and_summary(
         "source_kind_counts": dict(kind_counts),
         "total_rows_extracted": total_rows,
         "verification_status_counts": dict(verify_counts),
+        "verification_pass_rate_pct": _verification_pass_rate(verify_counts),
+        "new_batch": {
+            "seed_pages_reused": len(seed_set),
+            "pages_attempted": new_pages,
+            "pages_succeeded_with_data": new_succeeded,
+            "extraction_success_rate_pct": round(100.0 * new_succeeded / max(new_pages, 1), 2),
+            "page_status_counts": dict(new_status_counts),
+            "repaired_pages": new_repaired,
+            "total_items_extracted": len(new_flat_rows),
+            "source_kind_counts": dict(new_kind_counts),
+            "total_rows_extracted": new_total_rows,
+            "verification_status_counts": dict(new_verify_counts),
+            "verification_pass_rate_pct": _verification_pass_rate(new_verify_counts),
+            "agencies_covered_n": len(new_agencies),
+            "tokens": {
+                "input_tokens": new_in,
+                "billed_output_tokens": new_out,
+                "thought_tokens": new_thought,
+            },
+            "exact_cost_usd": round(new_cost, 6),
+            "mean_cost_per_page_usd": round(new_cost / max(new_pages, 1), 6),
+        },
         "agencies_covered_n": len(agencies_ranked),
         "agencies_breakdown": agencies_ranked,
         "tokens": {
@@ -900,6 +1008,8 @@ def build_catalog_and_summary(
             "summary_json": summary_json.as_posix(),
         },
         "top_15_datasets": top_15,
+        "top_20_datasets": top_20,
+        "top_20_new_datasets": top_20_new,
     }
     summary_json.parent.mkdir(parents=True, exist_ok=True)
     summary_json.write_text(json.dumps(summary, indent=2, ensure_ascii=False), encoding="utf-8")
@@ -941,6 +1051,12 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--out-dir", type=Path, default=DEFAULT_OUT_DIR)
     ap.add_argument("--summary-json", type=Path, default=DEFAULT_SUMMARY_JSON)
     ap.add_argument("--prior-ckpt", type=Path, default=DEFAULT_PRIOR_CKPT)
+    ap.add_argument(
+        "--seed-ckpt",
+        type=Path,
+        default=None,
+        help="Optional prior queue extractions.jsonl (e.g. phase2_top500/extractions.jsonl) to seed into out-dir at $0.00 cost",
+    )
     ap.add_argument("--limit", type=int, default=500, help="Max NEW uncached pages to extract (default 500)")
     ap.add_argument("--workers", type=int, default=12, help="Concurrent API workers (default 12)")
     ap.add_argument("--model", default="gemini-3.5-flash-lite", help="Pass-1 Gemini model ID")
@@ -959,7 +1075,13 @@ def main(argv: list[str] | None = None) -> int:
     )
     ap.add_argument("--no-repair", action="store_true", help="Disable repair escalation on flagged tables")
     ap.add_argument("--skip-ocr", action="store_true", help="Alias for --ocr-mode none")
-    ap.add_argument("--max-cost-usd", type=float, default=2.20, help="Hard USD spend cap (default 2.20)")
+    ap.add_argument("--max-cost-usd", type=float, default=2.20, help="Hard cumulative USD spend cap (default 2.20)")
+    ap.add_argument(
+        "--max-spend-usd",
+        type=float,
+        default=None,
+        help="Hard NEW USD spend cap for this run (excludes prior/seeded checkpoint spend)",
+    )
     ap.add_argument("--dry-run", action="store_true", help="Print queue & cost estimate without API calls")
     ap.add_argument("--rebuild-outputs", action="store_true", help="Rebuild catalog.parquet & summary JSON from extractions.jsonl only")
     args = ap.parse_args(argv)
@@ -967,6 +1089,7 @@ def main(argv: list[str] | None = None) -> int:
     args.out_dir.mkdir(parents=True, exist_ok=True)
     run_ckpt = args.out_dir / "extractions.jsonl"
     catalog_parquet = args.out_dir / "catalog.parquet"
+    seed_keys = seed_run_checkpoint(args.seed_ckpt, run_ckpt)
 
     queue_df = pd.read_parquet(args.queue_parquet)
     cache_keys = load_existing_cache_keys(
@@ -986,6 +1109,8 @@ def main(argv: list[str] | None = None) -> int:
 
     existing_records = load_extractions_jsonl(run_ckpt)
     prior_run_cost = sum(float(r.get("cost_usd") or 0.0) for r in existing_records)
+    eff_budget_cap = args.max_spend_usd if args.max_spend_usd is not None else args.max_cost_usd
+    cap_tracks_new_only = args.max_spend_usd is not None
 
     if args.rebuild_outputs:
         _, summary = build_catalog_and_summary(
@@ -997,7 +1122,8 @@ def main(argv: list[str] | None = None) -> int:
             model=args.model,
             repair_model=args.repair_model,
             service_tier=args.service_tier,
-            budget_cap_usd=args.max_cost_usd,
+            budget_cap_usd=eff_budget_cap,
+            seed_keys=seed_keys,
         )
         print(
             f"REBUILT | pages={summary['pages_attempted']} items={summary['total_items_extracted']} "
@@ -1009,11 +1135,13 @@ def main(argv: list[str] | None = None) -> int:
     est_pass1 = tv.estimate_cost_usd(args.model, 2200, 950, args.service_tier)
     est_repair = tv.estimate_cost_usd(args.repair_model, 3200, 1800, args.service_tier)
     est_total = len(selected) * (est_pass1 + (0.0 if args.no_repair else 0.12 * est_repair))
+    cap_label = f"new_cap=${eff_budget_cap:.2f}" if cap_tracks_new_only else f"cum_cap=${eff_budget_cap:.2f}"
     print(
         f"QUEUE | total={queue_stats.get('queue_total', 0)} | prior_reused={queue_stats.get('cache_prior_phase2', 0)} "
-        f"| run_ckpt_reused={queue_stats.get('cache_run_ckpt', 0)} | uncached_avail={queue_stats.get('eligible_uncached', 0)} "
+        f"| run_ckpt_reused={queue_stats.get('cache_run_ckpt', 0)} (seeded={len(seed_keys)}) "
+        f"| uncached_avail={queue_stats.get('eligible_uncached', 0)} "
         f"| selected={len(selected)} | model={args.model} ({args.service_tier}/{args.thinking_level}) "
-        f"| prior_run_cost=${prior_run_cost:.4f} | est_new=${est_total:.3f} | cap=${args.max_cost_usd:.2f}",
+        f"| prior_run_cost=${prior_run_cost:.4f} | est_new=${est_total:.3f} | {cap_label}",
         flush=True,
     )
     if args.dry_run or not selected:
@@ -1035,20 +1163,20 @@ def main(argv: list[str] | None = None) -> int:
     budget_lock = threading.Lock()
     write_lock = threading.Lock()
     stop_event = threading.Event()
-    committed_cost = prior_run_cost
+    committed_cost = 0.0 if cap_tracks_new_only else prior_run_cost
     reserved_cost = 0.0
     stats = Counter()
     consecutive_errors = 0
     max_consecutive_errors = 15
 
-    # Reserve conservatively per in-flight pass-1 call so concurrent workers never exceed max_cost_usd
+    # Reserve conservatively per in-flight pass-1 call so concurrent workers never exceed cap
     pass1_reserve = max(est_pass1 * 2.5, 0.004)
     repair_reserve = max(est_repair * 1.5, 0.008)
 
     def _try_reserve(amount: float) -> bool:
         nonlocal reserved_cost
         with budget_lock:
-            if stop_event.is_set() or (committed_cost + reserved_cost + amount > args.max_cost_usd):
+            if stop_event.is_set() or (committed_cost + reserved_cost + amount > eff_budget_cap):
                 stop_event.set()
                 return False
             reserved_cost += amount
@@ -1059,7 +1187,7 @@ def main(argv: list[str] | None = None) -> int:
         with budget_lock:
             reserved_cost = max(0.0, reserved_cost - reserved)
             committed_cost += actual
-            if committed_cost >= args.max_cost_usd:
+            if committed_cost >= eff_budget_cap:
                 stop_event.set()
 
     def process_one(row: dict[str, Any]) -> dict[str, Any]:
@@ -1284,7 +1412,8 @@ def main(argv: list[str] | None = None) -> int:
         model=args.model,
         repair_model=args.repair_model,
         service_tier=args.service_tier,
-        budget_cap_usd=args.max_cost_usd,
+        budget_cap_usd=eff_budget_cap,
+        seed_keys=seed_keys,
     )
     print(
         f"DONE | new_pages={stats['pages']} total_pages={summary['pages_attempted']} "

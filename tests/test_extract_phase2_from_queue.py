@@ -344,3 +344,100 @@ def test_build_catalog_and_summary_ranking_and_diversity(tmp_path: Path) -> None
     assert summary["top_15_datasets"][0]["agency"] == "Australian Federal Police"
     assert summary["top_15_datasets"][0]["source_kind"] == "table"
     assert summary["top_15_datasets"][1]["agency"] == "Australian Institute of Criminology"
+    assert summary["verification_pass_rate_pct"] == 100.0
+    assert len(summary["top_20_datasets"]) == 2
+    assert len(summary["top_20_new_datasets"]) == 2
+
+
+def test_seed_run_checkpoint_and_new_batch_summary(tmp_path: Path) -> None:
+    seed_ckpt = tmp_path / "phase2_top500" / "extractions.jsonl"
+    seed_ckpt.parent.mkdir(parents=True, exist_ok=True)
+    seed_rec = {
+        "queue_rank": 1,
+        "overall_rank": 1,
+        "composite_rank_score": 95.0,
+        "render_sha256": "sha_seed_1",
+        "doc_id": "d_seed",
+        "canonical_agency": "Department of the Treasury",
+        "canonical_agency_slug": "treasury",
+        "source": "treasury",
+        "reference": "FOI 100",
+        "doc_title": "Seed Doc",
+        "rel_path": "data/raw/treasury/s.pdf",
+        "page": 1,
+        "triage_kind": "stats",
+        "public_interest_topic": "budget_consultancy_spend",
+        "model": "gemini-3.5-flash-lite",
+        "repaired": False,
+        "page_status": "extracted",
+        "input_tokens": 2000,
+        "output_tokens": 500,
+        "thought_tokens": 0,
+        "cost_usd": 0.002,
+        "latency_ms": 5000.0,
+        "items": [
+            {
+                "item_idx": 1,
+                "source_kind": "table",
+                "is_approximate": False,
+                "title": "Seed Table",
+                "units": "AUD",
+                "time_span": "2024-25",
+                "headline_finding": "Seed spending reached 100m in 2024-25.",
+                "notes": "",
+                "columns": ["year", "spend"],
+                "n_rows": 4,
+                "n_cols": 2,
+                "csv_path": "/tmp/seed.csv",
+                "meta_path": "/tmp/seed.meta.json",
+                "verify_status": "pass",
+                "verify_ocr": "pass",
+                "verify_row_sums": "",
+                "verify_col_totals": "",
+            }
+        ],
+    }
+    seed_ckpt.write_text(json.dumps(seed_rec) + "\n", encoding="utf-8")
+
+    run_ckpt = tmp_path / "phase2_top2500" / "extractions.jsonl"
+    keys1 = epq.seed_run_checkpoint(seed_ckpt, run_ckpt)
+    assert keys1 == {"sha_seed_1"}
+    assert len(epq.load_extractions_jsonl(run_ckpt)) == 1
+    # Re-running seed_run_checkpoint is idempotent (no duplicate lines)
+    keys2 = epq.seed_run_checkpoint(seed_ckpt, run_ckpt)
+    assert keys2 == {"sha_seed_1"}
+    assert len(run_ckpt.read_text(encoding="utf-8").splitlines()) == 1
+
+    new_rec = dict(seed_rec)
+    new_rec.update(
+        {
+            "queue_rank": 501,
+            "render_sha256": "sha_new_2",
+            "doc_id": "d_new",
+            "canonical_agency": "Department of Veterans' Affairs",
+            "cost_usd": 0.0015,
+            "items": [
+                {
+                    **seed_rec["items"][0],
+                    "title": "New DVA Claims Table",
+                    "csv_path": "/tmp/new.csv",
+                    "meta_path": "/tmp/new.meta.json",
+                }
+            ],
+        }
+    )
+    _, summary = epq.build_catalog_and_summary(
+        records=[seed_rec, new_rec],
+        queue_stats={"queue_total": 8501},
+        catalog_parquet=tmp_path / "phase2_top2500" / "catalog.parquet",
+        summary_json=tmp_path / "phase2_top2500_summary.json",
+        seed_keys=keys1,
+    )
+    assert summary["pages_attempted"] == 2
+    assert summary["new_batch"]["seed_pages_reused"] == 1
+    assert summary["new_batch"]["pages_attempted"] == 1
+    assert summary["new_batch"]["exact_cost_usd"] == 0.0015
+    assert summary["new_batch"]["verification_pass_rate_pct"] == 100.0
+    assert len(summary["top_20_new_datasets"]) == 1
+    assert summary["top_20_new_datasets"][0]["agency"] == "Department of Veterans' Affairs"
+
