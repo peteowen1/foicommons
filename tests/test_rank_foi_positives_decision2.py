@@ -228,16 +228,46 @@ def test_cache_and_export_parquet_and_summary(tmp_path: Path) -> None:
     summary = r2.export_pilot_outputs(
         [rec1, rec2],
         tmp_path,
+        queue_parquet_name="phase2_clean_queue.parquet",
+        min_agency_n=2,
         total_raw_positives=20,
         total_unique_positives=10,
         wall_seconds=1.5,
     )
     assert (tmp_path / "ranked_pilot_1000.parquet").exists()
     assert (tmp_path / "pilot_1000_summary.json").exists()
+    assert (tmp_path / "phase2_clean_queue.parquet").exists()
     assert summary["pages_scored"] == 2
+    assert summary["phase2_clean_queue_n"] == 1
     assert summary["total_input_tokens"] == 2600
     assert summary["routing"]["clean_extractable_n"] == 1
     assert summary["routing"]["filtered_out_n"] == 1
     assert summary["routing"]["heavily_redacted_n"] == 1
     assert len(summary["top_15_unredacted_multi_year_pages"]) == 1
     assert summary["top_15_unredacted_multi_year_pages"][0]["title"] == "Budget Time Series"
+
+    import pyarrow.parquet as pq
+
+    q_rows = pq.read_table(tmp_path / "phase2_clean_queue.parquet").to_pylist()
+    assert len(q_rows) == 1
+    assert q_rows[0]["queue_rank"] == 1
+    assert q_rows[0]["overall_rank"] == 1
+    assert q_rows[0]["is_clean_extractable"] is True
+    assert q_rows[0]["title"] == "Budget Time Series"
+
+    assert len(summary["federal_secrecy_data_yield_scorecard"]) == 1
+    sc = summary["federal_secrecy_data_yield_scorecard"][0]
+    assert sc["n"] == 2
+    assert sc["pct_clean_extractable"] == 50.0
+    assert sc["pct_heavily_redacted"] == 50.0
+    assert sc["pct_illegible"] == 0.0
+    assert sc["pct_high_value_tabular_ts"] == 50.0
+    assert "net_phase2_savings_usd" in sc
+
+
+def test_retryable_api_error_classification() -> None:
+    assert r2._is_retryable_api_error(RuntimeError("429 RESOURCE_EXHAUSTED")) is True
+    assert r2._is_retryable_api_error(RuntimeError("503 Service Unavailable")) is True
+    assert r2._is_retryable_api_error(TimeoutError("Read timed out")) is True
+    assert r2._is_retryable_api_error(RuntimeError("401 UNAUTHENTICATED: API key not valid")) is False
+    assert r2._is_retryable_api_error(RuntimeError("400 INVALID_ARGUMENT")) is False

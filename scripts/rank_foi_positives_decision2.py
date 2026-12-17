@@ -575,12 +575,27 @@ def parse_decision_response(res: Any) -> dict[str, Any]:
     return scores
 
 
+def _is_retryable_api_error(exc: Exception) -> bool:
+    """Return True for transient 429/5xx/network errors; False for permanent 4xx client/auth errors."""
+    status = getattr(exc, "code", None) or getattr(exc, "status_code", None)
+    if isinstance(status, int):
+        return status == 429 or status >= 500
+    msg = repr(exc).lower()
+    if any(tok in msg for tok in ("429", "resource_exhausted", "rate limit", "too many requests")):
+        return True
+    if any(tok in msg for tok in ("500", "502", "503", "504", "unavailable", "internal", "deadline", "timeout", "timed out", "connection", "remoteprotocol", "readerror", "connecterror")):
+        return True
+    if any(tok in msg for tok in ("400", "401", "403", "404", "invalid_argument", "permission_denied", "unauthenticated", "api key not valid")):
+        return False
+    return True
+
+
 def score_page_decision2(
     img_bytes: bytes,
     *,
     model: str = MODEL_NAME,
     resolution: str = "medium",
-    max_retries: int = 4,
+    max_retries: int = 6,
 ) -> tuple[dict[str, Any], float]:
     """Call `gemini-decision-2` with all 10 batched questions and return (parsed_scores, latency_ms)."""
     last_exc: Exception | None = None
@@ -605,8 +620,11 @@ def score_page_decision2(
             return parsed, latency_ms
         except Exception as exc:
             last_exc = exc
+            if not _is_retryable_api_error(exc):
+                break
             if attempt + 1 < max_retries:
-                time.sleep((2.0**attempt) + random.uniform(0.1, 0.5))
+                backoff_s = min(30.0, 1.5 * (2.0**attempt)) + random.uniform(0.1, 0.75)
+                time.sleep(backoff_s)
     raise RuntimeError(f"gemini-decision-2 failed after {max_retries} attempts: {last_exc!r}")
 
 
@@ -694,11 +712,14 @@ def export_pilot_outputs(
     *,
     parquet_name: str = "ranked_pilot_1000.parquet",
     summary_name: str = "pilot_1000_summary.json",
+    queue_parquet_name: str | None = None,
+    min_agency_n: int = 20,
     total_raw_positives: int = 0,
     total_unique_positives: int = 0,
     wall_seconds: float = 0.0,
+    error_count: int = 0,
 ) -> dict[str, Any]:
-    """Export Snappy Parquet and rich JSON scorecard/summary from scored records."""
+    """Export Snappy Parquet, optional Phase 2 clean queue Parquet, and rich JSON scorecard/summary."""
     import pyarrow as pa
     import pyarrow.parquet as pq
 
@@ -717,6 +738,7 @@ def export_pilot_outputs(
 
     # Flatten nested dict/list fields for crisp Parquet schema
     pq_rows = []
+    queue_rows = []
     for rank_idx, r in enumerate(ranked, start=1):
         row = dict(r)
         row["rank"] = rank_idx
@@ -725,11 +747,20 @@ def export_pilot_outputs(
             r.get("public_interest_topic_probs") or {}, sort_keys=True
         )
         pq_rows.append(row)
+        if r.get("is_clean_extractable"):
+            qrow = dict(row)
+            qrow["queue_rank"] = len(queue_rows) + 1
+            qrow["overall_rank"] = rank_idx
+            queue_rows.append(qrow)
 
     parquet_path = out_dir / parquet_name
     if pq_rows:
         table = pa.Table.from_pylist(pq_rows)
         pq.write_table(table, parquet_path, compression="snappy")
+
+    if queue_parquet_name and queue_rows:
+        q_table = pa.Table.from_pylist(queue_rows)
+        pq.write_table(q_table, out_dir / queue_parquet_name, compression="snappy")
 
     n = len(ranked)
     n_clean = sum(1 for r in ranked if r.get("is_clean_extractable"))
@@ -765,9 +796,22 @@ def export_pilot_outputs(
         cnt = len(rows)
         clean_cnt = sum(1 for r in rows if r.get("is_clean_extractable"))
         red_cnt = sum(1 for r in rows if r.get("is_heavily_redacted"))
+        sev_red_cnt = sum(1 for r in rows if r.get("is_severely_redacted"))
         bp_cnt = sum(1 for r in rows if r.get("is_boilerplate"))
+        illeg_cnt = sum(1 for r in rows if r.get("is_illegible"))
         my_cnt = sum(1 for r in rows if r.get("is_clean_extractable") and r.get("is_multi_year"))
+        hv_tab_ts_cnt = sum(
+            1
+            for r in rows
+            if r.get("is_clean_extractable")
+            and (float(r.get("story_value_score", 0.0)) >= 2.0 or r.get("is_multi_year"))
+        )
         ex_cnt = sum(1 for r in rows if r.get("has_exemption_stamp"))
+        ag_in_tokens = sum(int(r.get("input_tokens") or 0) for r in rows)
+        ag_d2_cost = estimate_cost_usd(ag_in_tokens)
+        ag_p2_unfiltered = cnt * EST_PHASE2_COST_PER_PAGE_USD
+        ag_p2_filtered = clean_cnt * EST_PHASE2_COST_PER_PAGE_USD
+        ag_p2_net_savings = ag_p2_unfiltered - ag_p2_filtered - ag_d2_cost
         agency_scorecard.append(
             {
                 "canonical_agency_slug": ag_slug,
@@ -777,10 +821,22 @@ def export_pilot_outputs(
                 "pct_clean_extractable": round(100.0 * clean_cnt / cnt, 1),
                 "heavily_redacted_n": red_cnt,
                 "pct_heavily_redacted": round(100.0 * red_cnt / cnt, 1),
+                "severely_redacted_n": sev_red_cnt,
+                "pct_severely_redacted": round(100.0 * sev_red_cnt / cnt, 1),
                 "boilerplate_n": bp_cnt,
                 "pct_boilerplate": round(100.0 * bp_cnt / cnt, 1),
+                "illegible_n": illeg_cnt,
+                "pct_illegible": round(100.0 * illeg_cnt / cnt, 1),
                 "clean_multi_year_n": my_cnt,
+                "pct_clean_multi_year": round(100.0 * my_cnt / cnt, 1),
+                "high_value_tabular_ts_n": hv_tab_ts_cnt,
+                "pct_high_value_tabular_ts": round(100.0 * hv_tab_ts_cnt / cnt, 1),
+                "exemption_stamp_n": ex_cnt,
                 "pct_exemption_stamp": round(100.0 * ex_cnt / cnt, 1),
+                "decision2_cost_usd": round(ag_d2_cost, 4),
+                "phase2_unfiltered_usd": round(ag_p2_unfiltered, 2),
+                "phase2_filtered_usd": round(ag_p2_filtered, 2),
+                "net_phase2_savings_usd": round(ag_p2_net_savings, 2),
                 "mean_redaction_severity": round(
                     statistics.fmean(float(r["redaction_severity"]) for r in rows), 3
                 ),
@@ -790,9 +846,13 @@ def export_pilot_outputs(
                 "mean_story_value": round(
                     statistics.fmean(float(r["story_value_score"]) for r in rows), 3
                 ),
+                "mean_composite_rank_score": round(
+                    statistics.fmean(float(r["composite_rank_score"]) for r in rows), 2
+                ),
             }
         )
     agency_scorecard.sort(key=lambda x: (-x["pct_clean_extractable"], -x["mean_story_value"]))
+    federal_secrecy_scorecard = [a for a in agency_scorecard if a["n"] >= min_agency_n]
 
     # Topic breakdown
     by_topic: dict[str, list[dict[str, Any]]] = defaultdict(list)
@@ -880,6 +940,10 @@ def export_pilot_outputs(
         "pages_scored": n,
         "pages_api_calls": sum(1 for r in ranked if not r.get("cache_hit")),
         "pages_cache_hits": sum(1 for r in ranked if r.get("cache_hit")),
+        "errors": int(error_count),
+        "phase2_clean_queue_n": len(queue_rows),
+        "phase2_clean_queue_parquet": queue_parquet_name if (queue_parquet_name and queue_rows) else None,
+        "high_value_tabular_ts_definition": "is_clean_extractable AND (story_value_score >= 2.0 OR p_multi_year_time_series >= 0.50)",
         "total_input_tokens": total_in_tokens,
         "billed_input_tokens": billed_in_tokens,
         "total_output_tokens": total_out_tokens,
@@ -913,7 +977,12 @@ def export_pilot_outputs(
             "pct_no_extractable_data": round(100.0 * n_no_data / max(1, n), 2),
             "multi_year_time_series_n": n_multi_year,
             "clean_multi_year_n": n_clean_multi_year,
+            "high_value_tabular_ts_n": sum(a["high_value_tabular_ts_n"] for a in agency_scorecard),
+            "pct_high_value_tabular_ts": round(
+                100.0 * sum(a["high_value_tabular_ts_n"] for a in agency_scorecard) / max(1, n), 2
+            ),
             "exemption_stamp_visible_n": n_exemption,
+            "pct_exemption_stamp_visible": round(100.0 * n_exemption / max(1, n), 2),
             "primary_skip_reason_counts": dict(primary_skip_counts.most_common()),
         },
         "phase2_economics": {
@@ -925,6 +994,8 @@ def export_pilot_outputs(
             "est_phase2_net_savings_usd": est_phase2_net_savings_usd,
             "phase2_waste_avoided_pct": round(100.0 * skip_rate, 2),
         },
+        "min_agency_n_scorecard": min_agency_n,
+        "federal_secrecy_data_yield_scorecard": federal_secrecy_scorecard,
         "agency_scorecard": agency_scorecard,
         "topic_breakdown": topic_breakdown,
         "top_15_unredacted_multi_year_pages": top_15,
@@ -956,11 +1027,32 @@ def main(argv: list[str] | None = None) -> int:
         help="Decisions API image resolution (default medium = 532 image tokens)",
     )
     ap.add_argument("--max-cost-usd", type=float, default=0.15, help="Hard USD budget cap (default 0.15)")
-    ap.add_argument("--parquet-name", default="ranked_pilot_1000.parquet")
-    ap.add_argument("--summary-name", default="pilot_1000_summary.json")
+    ap.add_argument("--parquet-name", default=None, help="Output ranked Parquet filename")
+    ap.add_argument("--summary-name", default=None, help="Output JSON summary filename")
+    ap.add_argument(
+        "--queue-parquet-name",
+        default=None,
+        help="Optional filtered Phase 2 clean queue Parquet filename (auto-set to phase2_clean_queue.parquet with --all)",
+    )
+    ap.add_argument(
+        "--min-agency-n",
+        type=int,
+        default=20,
+        help="Minimum positive pages per agency for the Federal Secrecy & Data-Yield Scorecard (default 20)",
+    )
     ap.add_argument("--dry-run", action="store_true", help="Print sampling & cost plan without API calls")
     ap.add_argument("--export-only", action="store_true", help="Re-export Parquet & summary from cache only")
     args = ap.parse_args(argv)
+
+    parquet_name = args.parquet_name or (
+        "ranked_all_positives.parquet" if args.select_all else "ranked_pilot_1000.parquet"
+    )
+    summary_name = args.summary_name or (
+        "all_positives_summary.json" if args.select_all else "pilot_1000_summary.json"
+    )
+    queue_parquet_name = args.queue_parquet_name or (
+        "phase2_clean_queue.parquet" if args.select_all else None
+    )
 
     out_dir: Path = args.out_dir
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -999,12 +1091,28 @@ def main(argv: list[str] | None = None) -> int:
         summary = export_pilot_outputs(
             records,
             out_dir,
-            parquet_name=args.parquet_name,
-            summary_name=args.summary_name,
+            parquet_name=parquet_name,
+            summary_name=summary_name,
+            queue_parquet_name=queue_parquet_name,
+            min_agency_n=args.min_agency_n,
             total_raw_positives=raw_count,
             total_unique_positives=len(dedup),
         )
-        print(json.dumps({k: v for k, v in summary.items() if k not in ("agency_scorecard", "top_15_unredacted_multi_year_pages")}, indent=2))
+        print(
+            json.dumps(
+                {
+                    k: v
+                    for k, v in summary.items()
+                    if k
+                    not in (
+                        "agency_scorecard",
+                        "federal_secrecy_data_yield_scorecard",
+                        "top_15_unredacted_multi_year_pages",
+                    )
+                },
+                indent=2,
+            )
+        )
         return 0
 
     # Group selected pages by PDF path so each PDF is opened only once during CPU rendering
@@ -1017,9 +1125,12 @@ def main(argv: list[str] | None = None) -> int:
     stop_event = threading.Event()
     results: list[dict[str, Any]] = []
     seen_in_run: set[str] = set()
+    inflight_events: dict[str, threading.Event] = {}
 
+    progress_step = 250 if len(sample) > 2000 else 100
     state = {
         "billed_tokens": 0,
+        "in_flight_api_calls": 0,
         "processed": 0,
         "api_calls": 0,
         "cache_hits": 0,
@@ -1027,7 +1138,7 @@ def main(argv: list[str] | None = None) -> int:
         "consecutive_errors": 0,
         "budget_halted": False,
         "error_halted": False,
-        "next_progress": 100,
+        "next_progress": progress_step,
     }
 
     ckfh = cache_path.open("a", encoding="utf-8")
@@ -1040,9 +1151,64 @@ def main(argv: list[str] | None = None) -> int:
             state["errors"] += 1
             if stage == "api":
                 state["consecutive_errors"] += 1
-                if state["consecutive_errors"] >= 15:
+                if state["consecutive_errors"] >= 25:
                     state["error_halted"] = True
                     stop_event.set()
+
+    def _emit_progress_locked() -> None:
+        if state["processed"] >= state["next_progress"]:
+            elapsed = max(0.1, time.perf_counter() - t_start)
+            rate = state["processed"] / elapsed
+            rem_s = (len(sample) - state["processed"]) / max(0.1, rate)
+            print(
+                f"[progress] {state['processed']:,}/{len(sample):,} pages "
+                f"({rate:.1f} pg/s | eta={rem_s/60.0:.1f}m | api={state['api_calls']:,} "
+                f"cache={state['cache_hits']:,} err={state['errors']} | "
+                f"spend=${estimate_cost_usd(state['billed_tokens']):.5f})",
+                flush=True,
+            )
+            while state["processed"] >= state["next_progress"]:
+                state["next_progress"] += progress_step
+
+    def _record_cache_hit(
+        item: dict[str, Any], cached: dict[str, Any], sha: str, img_size: tuple[int, int]
+    ) -> None:
+        parsed = {
+            k: cached[k]
+            for k in (
+                "redaction_severity",
+                "redaction_severity_conf",
+                "table_legibility",
+                "table_legibility_conf",
+                "public_interest_topic",
+                "public_interest_topic_conf",
+                "public_interest_topic_probs",
+                "p_multi_year_time_series",
+                "p_extractable_numeric_table",
+                "p_clean_statistical_chart",
+                "p_boilerplate_or_schedule_only",
+                "p_personal_pii_risk",
+                "p_exemption_stamp_visible",
+                "story_value_score",
+                "story_value_conf",
+                "input_tokens",
+                "output_tokens",
+            )
+        }
+        parsed.update(compute_derived_metrics(parsed))
+        rec = build_scored_record(
+            item,
+            render_sha256=sha,
+            img_size=img_size,
+            parsed=parsed,
+            latency_ms=0.0,
+            cache_hit=True,
+        )
+        with lock:
+            results.append(rec)
+            state["processed"] += 1
+            state["cache_hits"] += 1
+            _emit_progress_locked()
 
     def process_rendered_page(
         item: dict[str, Any], img_bytes: bytes, sha: str, img_size: tuple[int, int]
@@ -1050,52 +1216,44 @@ def main(argv: list[str] | None = None) -> int:
         if stop_event.is_set():
             return
         ck = make_cache_key(sha, model=MODEL_NAME, schema_version=SCHEMA_VERSION)
-        with lock:
-            cached = cache.get(ck)
-        if cached is not None:
-            parsed = {
-                k: cached[k]
-                for k in (
-                    "redaction_severity",
-                    "redaction_severity_conf",
-                    "table_legibility",
-                    "table_legibility_conf",
-                    "public_interest_topic",
-                    "public_interest_topic_conf",
-                    "public_interest_topic_probs",
-                    "p_multi_year_time_series",
-                    "p_extractable_numeric_table",
-                    "p_clean_statistical_chart",
-                    "p_boilerplate_or_schedule_only",
-                    "p_personal_pii_risk",
-                    "p_exemption_stamp_visible",
-                    "story_value_score",
-                    "story_value_conf",
-                    "input_tokens",
-                    "output_tokens",
-                )
-            }
-            parsed.update(compute_derived_metrics(parsed))
-            rec = build_scored_record(
-                item,
-                render_sha256=sha,
-                img_size=img_size,
-                parsed=parsed,
-                latency_ms=0.0,
-                cache_hit=True,
-            )
-            with lock:
-                results.append(rec)
-                state["processed"] += 1
-                state["cache_hits"] += 1
-            return
 
-        # Pre-check budget before firing an API call
-        with lock:
-            if estimate_cost_usd(state["billed_tokens"]) >= args.max_cost_usd:
-                state["budget_halted"] = True
-                stop_event.set()
-                return
+        # Deduplicate both disk-cached pages and concurrent identical renders in flight
+        while True:
+            wait_ev: threading.Event | None = None
+            with lock:
+                cached = cache.get(ck)
+                if cached is not None:
+                    break
+                existing_ev = inflight_events.get(ck)
+                if existing_ev is not None:
+                    wait_ev = existing_ev
+                else:
+                    if stop_event.is_set():
+                        return
+                    projected_tokens = state["billed_tokens"] + int(
+                        (state["in_flight_api_calls"] + 1) * EST_TOKENS_PER_PAGE
+                    )
+                    if estimate_cost_usd(projected_tokens) > args.max_cost_usd:
+                        state["budget_halted"] = True
+                        stop_event.set()
+                        return
+                    state["in_flight_api_calls"] += 1
+                    my_ev = threading.Event()
+                    inflight_events[ck] = my_ev
+                    cached = None
+                    break
+            if wait_ev is not None:
+                wait_ev.wait()
+                if stop_event.is_set():
+                    with lock:
+                        cached = cache.get(ck)
+                    if cached is not None:
+                        break
+                    return
+
+        if cached is not None:
+            _record_cache_hit(item, cached, sha, img_size)
+            return
 
         try:
             parsed, latency_ms = score_page_decision2(
@@ -1104,6 +1262,11 @@ def main(argv: list[str] | None = None) -> int:
                 resolution=args.resolution,
             )
         except Exception as exc:
+            with lock:
+                state["in_flight_api_calls"] = max(0, state["in_flight_api_calls"] - 1)
+                ev = inflight_events.pop(ck, None)
+                if ev is not None:
+                    ev.set()
             log_error("api", item["file"], item["page"], repr(exc))
             return
 
@@ -1116,10 +1279,14 @@ def main(argv: list[str] | None = None) -> int:
             cache_hit=False,
         )
         with lock:
+            state["in_flight_api_calls"] = max(0, state["in_flight_api_calls"] - 1)
             if ck not in cache:
                 ckfh.write(json.dumps(rec) + "\n")
                 ckfh.flush()
                 cache[ck] = rec
+            ev = inflight_events.pop(ck, None)
+            if ev is not None:
+                ev.set()
             results.append(rec)
             state["processed"] += 1
             state["api_calls"] += 1
@@ -1128,16 +1295,7 @@ def main(argv: list[str] | None = None) -> int:
             if estimate_cost_usd(state["billed_tokens"]) >= args.max_cost_usd:
                 state["budget_halted"] = True
                 stop_event.set()
-            if state["processed"] >= state["next_progress"]:
-                elapsed = max(0.1, time.perf_counter() - t_start)
-                print(
-                    f"[progress] {state['processed']:,}/{len(sample):,} pages "
-                    f"({state['processed']/elapsed:.1f} pg/s | api={state['api_calls']:,} "
-                    f"cache={state['cache_hits']:,} err={state['errors']} | "
-                    f"spend=${estimate_cost_usd(state['billed_tokens']):.5f})",
-                    flush=True,
-                )
-                state["next_progress"] += 100
+            _emit_progress_locked()
 
     try:
         with concurrent.futures.ThreadPoolExecutor(max_workers=args.workers) as pool:
@@ -1182,11 +1340,14 @@ def main(argv: list[str] | None = None) -> int:
     summary = export_pilot_outputs(
         results,
         out_dir,
-        parquet_name=args.parquet_name,
-        summary_name=args.summary_name,
+        parquet_name=parquet_name,
+        summary_name=summary_name,
+        queue_parquet_name=queue_parquet_name,
+        min_agency_n=args.min_agency_n,
         total_raw_positives=raw_count,
         total_unique_positives=len(dedup),
         wall_seconds=wall_s,
+        error_count=state["errors"],
     )
     flag = (
         " [HALTED AT BUDGET CAP]"
@@ -1197,7 +1358,8 @@ def main(argv: list[str] | None = None) -> int:
         f"\nDONE in {wall_s:.1f}s ({len(results)/max(0.1, wall_s):.1f} pg/s) | "
         f"scored={len(results):,} (api={state['api_calls']:,}, cache={state['cache_hits']:,}, "
         f"err={state['errors']}) | exact_cost=${summary['exact_cost_usd']:.5f} "
-        f"(tokens={summary['total_input_tokens']:,}){flag}"
+        f"(billed_this_run=${summary['billed_this_run_usd']:.5f}, "
+        f"tokens={summary['total_input_tokens']:,}){flag}"
     )
     print(
         f"Routing: clean_extractable={summary['routing']['clean_extractable_n']:,} "
@@ -1205,7 +1367,8 @@ def main(argv: list[str] | None = None) -> int:
         f"filtered_out={summary['routing']['filtered_out_n']:,} "
         f"({summary['routing']['pct_filtered_out']}%)"
     )
-    print(f"Wrote {out_dir / args.parquet_name} and {out_dir / args.summary_name}")
+    extra = f" and {out_dir / queue_parquet_name}" if queue_parquet_name else ""
+    print(f"Wrote {out_dir / parquet_name}, {out_dir / summary_name}{extra}")
     return 1 if state["error_halted"] else 0
 
 
