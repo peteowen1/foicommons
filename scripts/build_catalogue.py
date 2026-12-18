@@ -406,7 +406,14 @@ def main():
             "pages": r["page"], "table_n": r["table_n"], "title": r["header"][:200], "units": "",
             "n_rows": r["n_rows"], "n_cols": r["n_cols"], "check_status": "text layer (no check)",
             "caption": captions.get(rel(r["csv_path"]), ""), "csv_path": rel(r["csv_path"])})
-    for mfile in glob.glob(f"{DATA}/extract/vision/**/*.meta.json", recursive=True):
+    skip_vision_dirs = {"pilot", "ocr", "raw_responses", "decisions_triage", "decisions_v2_rank", "sheets", "packed"}
+    vision_metas = []
+    for dirpath, dirnames, filenames in os.walk(f"{DATA}/extract/vision"):
+        dirnames[:] = sorted(d for d in dirnames if d not in skip_vision_dirs)
+        for fn in sorted(filenames):
+            if fn.endswith(".meta.json"):
+                vision_metas.append(os.path.join(dirpath, fn))
+    for mfile in vision_metas:
         if "/pilot/" in mfile.replace("\\", "/"):
             continue   # model-comparison pilots re-transcribe tables already in the batch: not data (Haiku squad)
         meta = json.load(open(mfile, encoding="utf-8"))

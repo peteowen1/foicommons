@@ -208,3 +208,12 @@ def test_commas_and_spaces_are_only_thousands_separators():
         assert bf.parse_value(raw) == (want, ""), raw
     for raw in ("1,2", "2,3", "1,23,456", "12 34", "5, 6", "1234,567", "10,00"):
         assert bf.parse_value(raw) == ("", "text"), raw
+
+
+def test_chart_axis_read_never_passes_verbatim_verification(tmp_path):
+    base = tmp_path / "p0001_t1"
+    (tmp_path / "p0001_t1.csv").write_text("year,rate\n2020,10\n2021,20\n", encoding="utf-8")
+    meta = {"source_pdf": str(tmp_path / "missing.pdf"), "pages": [1], "source_kind": "chart_axis_read", "is_approximate": True}
+    res = vt.check_table(base.as_posix(), meta)
+    assert res["status"] == "na_approx"
+    assert "approximate" in res["detail"]

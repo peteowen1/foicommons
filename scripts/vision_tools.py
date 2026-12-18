@@ -487,6 +487,10 @@ def check_table(base, meta):
         if not diffs and not os.path.exists(final):
             with open(a, encoding="utf-8") as src, open(final, "w", encoding="utf-8", newline="") as dst:
                 dst.write(src.read())
+    if meta.get("source_kind") == "chart_axis_read":
+        res["status"] = "na_approx"
+        res["detail"] = "approximate axis-read chart (not verbatim printed table)"
+        return res
     if not os.path.exists(final):
         res["status"] = "flag"
         res["detail"] = "; ".join(detail or ["no final CSV"])
@@ -594,30 +598,58 @@ def check_table(base, meta):
     return res
 
 
-def cmd_verify():
+SKIP_VERIFY_DIRS = {"pilot", "ocr", "raw_responses", "decisions_triage", "decisions_v2_rank", "sheets", "packed"}
+
+
+def cmd_verify(incremental=False):
     # Some meta files carry repo-relative OCR paths; agents run verify from other folders, which made
     # those read as "pending" (8 October 2026). Resolve everything from the repo root.
     os.chdir(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    report_path = f"{VISION}/verify_report.csv"
+    cached = {}
+    report_mtime = os.path.getmtime(report_path) if incremental and os.path.exists(report_path) else 0.0
+    if incremental and os.path.exists(report_path):
+        with open(report_path, encoding="utf-8", newline="") as fh:
+            for r in csv.DictReader(fh):
+                cached[r["table"].replace("\\", "/")] = r
     out = []
-    for dirpath, _, files in os.walk(VISION):
+    reused = 0
+    for dirpath, dirnames, files in os.walk(VISION):
+        dirnames[:] = sorted(d for d in dirnames if d not in SKIP_VERIFY_DIRS)
         dp_norm = dirpath.replace("\\", "/")
         if "/pilot/" in dp_norm or dp_norm.endswith("/pilot"):
             continue
         for f in sorted(files):
             if f.endswith(".meta.json"):
+                meta_path = os.path.join(dirpath, f)
                 base = os.path.join(dirpath, f[: -len(".meta.json")]).replace("\\", "/")
-                with open(os.path.join(dirpath, f), encoding="utf-8") as fh:
+                csv_path = f"{base}.csv"
+                if (
+                    incremental
+                    and base in cached
+                    and os.path.getmtime(meta_path) <= report_mtime
+                    and (not os.path.exists(csv_path) or os.path.getmtime(csv_path) <= report_mtime)
+                ):
+                    out.append(cached[base])
+                    reused += 1
+                    continue
+                with open(meta_path, encoding="utf-8") as fh:
                     meta = json.load(fh)
                 out.append(check_table(base, meta))
     os.makedirs(VISION, exist_ok=True)
-    with open(f"{VISION}/verify_report.csv", "w", newline="", encoding="utf-8") as fh:
-        w = csv.DictWriter(fh, fieldnames=list(out[0]) if out else ["table"])
+    fieldnames = list(out[0]) if out else ["table"]
+    tmp_path = f"{report_path}.tmp"
+    with open(tmp_path, "w", newline="", encoding="utf-8") as fh:
+        w = csv.DictWriter(fh, fieldnames=fieldnames)
         w.writeheader()
         w.writerows(out)
-    for r in out:
-        print(f"{r['status']:9} text={r['text_layer']:14} ocr={r['ocr']:10} ab={r['ab_agree']:10} rows={r['row_sums']:10} cols={r['col_totals']:10} {r['table'][-70:]}")
-    print(f"{len(out)} tables: {sum(r['status'] == 'pass' for r in out)} pass, "
-          f"{sum(r['status'] == 'flag' for r in out)} flag, {sum(r['status'] == 'pending' for r in out)} pending, "
+    os.replace(tmp_path, report_path)
+    if not incremental:
+        for r in out:
+            print(f"{r['status']:9} text={r['text_layer']:14} ocr={r['ocr']:10} ab={r['ab_agree']:10} rows={r['row_sums']:10} cols={r['col_totals']:10} {r['table'][-70:]}")
+    print(f"{len(out)} tables ({reused} cached, {len(out) - reused} verified): {sum(r['status'] == 'pass' for r in out)} pass, "
+          f"{sum(r['status'] == 'flag' for r in out)} flag, {sum(r['status'] == 'na_approx' for r in out)} na_approx, "
+          f"{sum(r['status'] == 'pending' for r in out)} pending, "
           f"{sum(r['status'] == 'unchecked' for r in out)} unchecked")
 
 
@@ -641,4 +673,4 @@ if __name__ == "__main__":
     elif args[0] == "sheets":   # sheets [survey csv] [output folder]
         cmd_sheets(*(args[1:2] or [f"{ROOT}/survey/survey_docs.csv"]), out_root=args[2] if len(args) > 2 else None)
     elif args[0] == "verify":
-        cmd_verify()
+        cmd_verify(incremental="--incremental" in args[1:])
