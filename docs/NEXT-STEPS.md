@@ -88,8 +88,10 @@ Living queue for foicommons. Read this first. Last updated 14 December 2026. His
     kept as a label; the item-year rule would skip a column named like `financial_year_range`; no
     end-to-end test of the new period wiring). `main` created at the first commit and
     [PR 1](https://github.com/peteowen1/foicommons/pull/1) merged 14 December (merge commit
-    `18185c3`, tests passed on `main`, `dev` kept as the default branch). Left: the 3 nits above. Done
-    when: each is fixed or dropped.
+    `18185c3`, tests passed on `main`, `dev` kept as the default branch). Nit 1 fixed 17 December
+    (`aa13da4`: the value stays in `other_dims`; 509 facts in 12 of 7,146 vision tables gain the label at
+    the next rebuild, which has not been run). Left: the `financial_year_range` rule and a fuller
+    end-to-end test. Done when: each is fixed or dropped.
 12. OPEN **ANAO audits refresh: run from the laptop.** anao.gov.au does not answer GitHub's runners: three
     manual runs on 10 December timed out on the first request, the last on `04c20cd` with the project
     User-Agent and 3 s delay (run 48498059062), while the laptop gets HTTP 200. The workflow is switched off
