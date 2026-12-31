@@ -1,4 +1,4 @@
-# FOI commons
+# FOI commons <img src="man/figures/logo.png" align="right" height="139" alt="foicommons hex logo" />
 
 An archive, and later a searchable database, of statistics released under the Australian Commonwealth Freedom of Information Act. FOI releases are scattered across agency disclosure logs as PDFs; this project collects them in one place, keeps the originals, and (in later phases) pulls the tables out so they can be searched and reused.
 
