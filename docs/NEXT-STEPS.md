@@ -87,8 +87,11 @@ Living queue for foicommons. Read this first. Last updated 14 December 2026. His
     were reviewed 14 December: 0 important findings, 3 nits (a `year_range` value is dropped rather than
     kept as a label; the item-year rule would skip a column named like `financial_year_range`; no
     end-to-end test of the new period wiring). `main` created at the first commit and
-    [PR 1](https://github.com/peteowen1/foicommons/pull/1) opened 14 December. Left: Pete merges it (merge
-    commit, keep `dev`). Done when: PR 1 is merged.
+    [PR 1](https://github.com/peteowen1/foicommons/pull/1) merged 14 December (merge commit
+    `18185c3`, tests passed on `main`, `dev` kept as the default branch). Nit 1 fixed 17 December
+    (`aa13da4`: the value stays in `other_dims`; 509 facts in 12 of 7,146 vision tables gain the label at
+    the next rebuild, which has not been run). Left: the `financial_year_range` rule and a fuller
+    end-to-end test. Done when: each is fixed or dropped.
 12. OPEN **ANAO audits refresh: run from the laptop.** anao.gov.au does not answer GitHub's runners: three
     manual runs on 10 December timed out on the first request, the last on `04c20cd` with the project
     User-Agent and 3 s delay (run 48498059062), while the laptop gets HTTP 200. The workflow is switched off
@@ -105,3 +108,10 @@ Living queue for foicommons. Read this first. Last updated 14 December 2026. His
     after any export that adds tables: rerun 13 December after the 12 December exports (4,283 candidate values, 0 not
     already classed, 0 withheld values back in the public files, 0 candidates in the 2 newly listed tables). Done when: a different method (a tagger over the source page text,
     or a hand sample of 200 published titles) has been run once and its misses counted.
+14. OPEN **Scanned-page triage: benchmark not rerun on the new model.** `5ec763f` (16 December) switched
+    `scripts/triage_decisions_archive.py` and `scripts/benchmark_decisions_triage.py` from
+    `gemini-decision-1` to `gemini-decision-2`. The figures in the archive script's docstring (0.9991
+    ROC-AUC, 0 of 80 positives missed, 4 of 80 false alarms, n = 160 pages) were measured on
+    `gemini-decision-1`; no rerun on the new model was found (only the diff was read). Both scripts make
+    paid model calls, so running them is Pete's call. Done when: the benchmark has been rerun on
+    `gemini-decision-2` and the docstring carries its figures, or the switch is reverted.

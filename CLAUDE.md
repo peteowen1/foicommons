@@ -5,10 +5,7 @@
 
 Archive, then build a searchable database of, statistics released under the Commonwealth FOI Act. See README.md.
 
-## Layout
-- `R/helpers.R` shared polite-HTTP, robots.txt and manifest code; `R/scrape_<source>.R` one scraper per source.
-- `docs/sources.md` per-source findings (robots.txt, terms, structure, counts, oddities). Update it when a source changes.
-- `data/` raw downloads, manifests, logs. NOT in git.
+`docs/sources.md` holds per-source findings (robots.txt, terms, structure, oddities): update it when a source changes.
 
 ## Politeness rules (hard)
 - Read robots.txt and terms of use before crawling a site; record findings in docs/sources.md.
@@ -22,11 +19,6 @@ Archive, then build a searchable database of, statistics released under the Comm
 
 ## Data out of git
 Raw data, PDFs and manifests stay under `data/` (gitignored). CSV only, no RDS, no arrow (segfaults under Git Bash R).
-
-## Phases
-1. Archive raw documents and manifests (done for all agencies, 8 October 2026).
-2. Extract tables from the PDFs (pdfplumber + checked vision transcription; in progress).
-3. Publish (searchable database).
 
 ## Analyses
 `analyses/<name>/`: one folder per piece of analysis, with a `rebuild.py` (or `.R`) that reproduces every published number and asserts the headline figures. First: `analyses/jobseeker-deaths/`.

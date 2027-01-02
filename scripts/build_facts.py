@@ -348,7 +348,10 @@ def emit(tid, t, cs, rows):
             if d in GEO and not dims["geography"]:
                 dims["geography"], dims["geography_type"] = v, d
             elif d in PERIOD and ITEM_YEARS.search(c["column"]):
-                continue   # year_range, model_year: years that describe the item (a car's build years), not when the number is from
+                # year_range, model_year: years that describe the item (a car's build years), not when the number is
+                # from. Kept as "column=value" context so two rows that differ only by build years stay distinct.
+                if v:
+                    other.append(f"{c['column']}={v}")
             elif d in PERIOD and not row_period:
                 row_period = row_period_value(v, d)
                 row_ptype = d if row_period else ""

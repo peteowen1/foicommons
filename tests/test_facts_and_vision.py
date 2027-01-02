@@ -185,6 +185,22 @@ def test_a_model_year_range_column_is_not_the_period():
     assert not bf.ITEM_YEARS.search("years_end_of_life_model") and not bf.ITEM_YEARS.search("date_range")
 
 
+def test_item_years_stay_on_the_row_as_context_not_as_the_period():
+    # two rows for the same model that differ only by build years: the years must not be the period,
+    # and must not vanish either (review nit, 14 Dec 2026: the value was dropped)
+    meta = {"title": "Recalls by model", "units": "", "check_status": "pass", "layout": "checked"}
+    cols = [{"position": 1, "column": "model", "type": "label", "filled_share": "1.0", "dimension": ""},
+            {"position": 2, "column": "year_range", "type": "label", "filled_share": "1.0", "dimension": "year"},
+            {"position": 3, "column": "vehicles", "type": "numeric", "filled_share": "1.0", "dimension": ""}]
+    rows = [{"model": "Sedan", "year_range": "2012", "vehicles": "140"},
+            {"model": "Sedan", "year_range": "2013-2015", "vehicles": "260"},
+            {"model": "Wagon", "year_range": "", "vehicles": "75"}]
+    facts = bf.emit("t4", meta, cols, rows)
+    assert [(f["category"], f["value"]) for f in facts] == [("Sedan", "140"), ("Sedan", "260"), ("Wagon", "75")]
+    assert [f["other_dims"] for f in facts] == ["year_range=2012", "year_range=2013-2015", ""]
+    assert [f["period"] for f in facts] == ["", "", ""]   # "2012" alone would read as a year if the rule slipped
+
+
 def test_commas_and_spaces_are_only_thousands_separators():
     for raw, want in (("1,234", "1234"), ("1,234,567.5", "1234567.5"), ("1 234 567", "1234567"), ("$ 1,234", "1234"),
                       ("- 5", "-5"), ("12 %", "12"), ("( 1,234 )", "-1234"), ("$ -5", "-5"), ("1234", "1234"), ("5,", "5"),
@@ -192,3 +208,12 @@ def test_commas_and_spaces_are_only_thousands_separators():
         assert bf.parse_value(raw) == (want, ""), raw
     for raw in ("1,2", "2,3", "1,23,456", "12 34", "5, 6", "1234,567", "10,00"):
         assert bf.parse_value(raw) == ("", "text"), raw
+
+
+def test_chart_axis_read_never_passes_verbatim_verification(tmp_path):
+    base = tmp_path / "p0001_t1"
+    (tmp_path / "p0001_t1.csv").write_text("year,rate\n2020,10\n2021,20\n", encoding="utf-8")
+    meta = {"source_pdf": str(tmp_path / "missing.pdf"), "pages": [1], "source_kind": "chart_axis_read", "is_approximate": True}
+    res = vt.check_table(base.as_posix(), meta)
+    assert res["status"] == "na_approx"
+    assert "approximate" in res["detail"]

@@ -1,0 +1,11 @@
+{
+  "name": "foicommons-tablextract",
+  "private": true,
+  "description": "Opt-in local born-digital PDF and HTML table extractor using @context-dot-dev/tablextract",
+  "type": "module",
+  "dependencies": {
+    "@context-dot-dev/tablextract": "^0.1.0",
+    "dev": "file:../../..",
+    "pdfjs-dist": "^5.4.296"
+  }
+}
